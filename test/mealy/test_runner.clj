@@ -13,6 +13,7 @@
             [mealy.intelligence.adapters.llama-test]
             [mealy.intelligence.core-test]
             [mealy.intelligence.llm-test]
+            [mealy.lab.phase0-scenarios-test]
             [mealy.ooda.prompt-test]
             [mealy.runtime.jvm.bus-test]
             [mealy.runtime.jvm.core-test]

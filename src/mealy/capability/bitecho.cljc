@@ -33,8 +33,11 @@
   1000)
 
 (def outbound-burn-verbs
-  "Set of Bitecho verbs that burn ECH on outbound transmission and require budget floor protection."
-  #{:send :broadcast "send" "broadcast"})
+  "Set of Bitecho verbs that burn or lock ECH on outbound transmission and require budget floor protection."
+  #{:send :broadcast :bounty-create :lock-intent :storage-put :release-intent :bounty-settle
+    :bip-submit :bip-consent :bip-object
+    "send" "broadcast" "bounty-create" "lock-intent" "storage-put" "release-intent" "bounty-settle"
+    "bip-submit" "bip-consent" "bip-object"})
 
 (defn normalize-verb
   "Normalizes an incoming port or command verb keyword/string to canonical Bitecho verb string."
@@ -114,13 +117,21 @@
                   "message" (str (or msg ""))}
            (some? min-bal) (assoc "min_balance" (long min-bal))))
 
-       ;; Generic fallback for any other Bitecho daemon verb (e.g. bip-status, directory-lookup)
-       (into {"cmd" verb}
-             (keep (fn [[k v]]
-                     (let [ks (str/replace (if (keyword? k) (name k) (str k)) "-" "_")]
-                       (when (not= ks "cmd")
-                         [ks v]))))
-             p)))))
+       ;; Generic fallback for any other Bitecho daemon verb (e.g. bounty-create, bip-submit, bip-status)
+       (let [base-map (into {"cmd" verb}
+                            (keep (fn [[k v]]
+                                    (let [ks (str/replace (if (keyword? k) (name k) (str k)) "-" "_")]
+                                      (when (not= ks "cmd")
+                                        [ks v]))))
+                            p)]
+         (cond-> base-map
+           (and subnet-id (not (contains? base-map "subnet_id")))
+           (assoc "subnet_id" (str subnet-id))
+
+           (and (some? min-bal)
+                (contains? outbound-burn-verbs verb)
+                (not (contains? base-map "min_balance")))
+           (assoc "min_balance" (long min-bal))))))))
 
 (defn build-jsonl-line
   "Serializes a Bitecho command for `in-port` and `payload` into a newline-terminated JSONL line."
@@ -176,23 +187,32 @@
 ;; =============================================================================
 
 (defn check-budget-floor
-  "Pure pre-transition guard verifying that `current-balance` (when known) meets or exceeds `min-balance`
-   before executing outbound burn commands (`send` or `broadcast`).
+  "Pure pre-transition guard verifying that `current-balance` (minus any explicit spend/lock/burn amount)
+   meets or exceeds `min-balance` before executing outbound burn/lock commands.
    Returns `{:ok? true}` or `{:ok? false :error \"insufficient-balance-floor\" ...}`."
   [cmd-map current-balance]
   (let [verb (get cmd-map "cmd")
-        min-bal (get cmd-map "min_balance")]
+        min-bal (get cmd-map "min_balance")
+        spend-amount (long (or (get cmd-map "amount")
+                               (get cmd-map "reward")
+                               (get cmd-map "burn")
+                               (get cmd-map "cost")
+                               0))]
     (if (and (contains? outbound-burn-verbs verb)
              (number? min-bal)
              (number? current-balance)
-             (< (long current-balance) (long min-bal)))
+             (< (- (long current-balance) spend-amount) (long min-bal)))
       {:ok? false
        :ok false
        :error "insufficient-balance-floor"
        :cmd verb
        :balance (long current-balance)
+       :spend-amount spend-amount
+       :projected-balance (- (long current-balance) spend-amount)
        :min-balance (long min-bal)
        :event [:request-faucet-topup {:balance (long current-balance)
+                                      :spend-amount spend-amount
+                                      :projected-balance (- (long current-balance) spend-amount)
                                       :min-balance (long min-bal)
                                       :cmd verb}]}
       {:ok? true :ok true})))
