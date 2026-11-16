@@ -21,13 +21,17 @@
 ;; Built-in: :tick — periodic heartbeat
 ;; ---------------------------------------------------------------------------
 
+(defn- now-ms []
+  #?(:clj (System/currentTimeMillis)
+     :cljs (.now js/Date)))
+
 (defmethod start-subscription :tick
   [{:keys [interval-ms] :or {interval-ms 1000}} {:keys [cell-in-chan]}]
   (let [running (atom true)]
     (async/go-loop []
       (async/<! (async/timeout interval-ms))
       (when @running
-        (when (async/put! cell-in-chan [:tick {:timestamp (System/currentTimeMillis)}])
+        (when (async/put! cell-in-chan [:tick {:timestamp (now-ms)}])
           (recur))))
     running))
 

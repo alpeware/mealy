@@ -2,7 +2,7 @@
   "Cell bootstrap loader. Evaluates the OODA cognitive pipeline
    into a Cell's SCI context, and provides namespace registration
    for the bootstrap script's dependencies (llm, prompt, mitosis)."
-  (:require [clojure.java.io :as io]
+  (:require #?(:clj [clojure.java.io :as io])
             [mealy.action.core :as action]
             [mealy.cell.mitosis :as mitosis]
             [mealy.cell.reducer :as reducer]
@@ -34,17 +34,17 @@
           'extract-edn-array     llm/extract-edn-array})
   ;; Prompt compilation
   (swap! (:env ctx) assoc-in [:namespaces 'mealy.ooda.prompt]
-         {'sociocratic-system-prompt    prompt/sociocratic-system-prompt
-          'agentic-system-prompt        prompt/agentic-system-prompt
-          'code-gen-system-prompt       prompt/code-gen-system-prompt
-          'code-review-system-prompt    prompt/code-review-system-prompt
-          'compile-state-context        prompt/compile-state-context
-          'compile-bootstrap-context    prompt/compile-bootstrap-context
-          'compile-prompt               prompt/compile-prompt
-          'compile-agentic-prompt       prompt/compile-agentic-prompt
+         {'sociocratic-system-prompt        prompt/sociocratic-system-prompt
+          'agentic-system-prompt            prompt/agentic-system-prompt
+          'code-gen-system-prompt           prompt/code-gen-system-prompt
+          'code-review-system-prompt        prompt/code-review-system-prompt
+          'compile-state-context            prompt/compile-state-context
+          'compile-bootstrap-context        prompt/compile-bootstrap-context
+          'compile-prompt                   prompt/compile-prompt
+          'compile-agentic-prompt           prompt/compile-agentic-prompt
           'compile-policy-evaluation-prompt prompt/compile-policy-evaluation-prompt
-          'compile-tap-system-prompt    prompt/compile-tap-system-prompt
-          'compile-think-system-prompt  prompt/compile-think-system-prompt})
+          'compile-tap-system-prompt        prompt/compile-tap-system-prompt
+          'compile-think-system-prompt      prompt/compile-think-system-prompt})
   ;; Mitosis helpers
   (swap! (:env ctx) assoc-in [:namespaces 'mealy.cell.mitosis]
          {'threshold-reached? mitosis/threshold-reached?
@@ -52,11 +52,12 @@
   ctx)
 
 (defn load-bootstrap-source
-  "Loads the canonical bootstrap.clj from the classpath.
+  "Loads the canonical bootstrap.clj from the classpath on JVM (or returns nil on CLJS).
    Returns the source code string, or nil if not found."
   []
-  (when-let [res (io/resource "bootstrap.clj")]
-    (slurp res)))
+  #?(:clj (when-let [res (io/resource "bootstrap.clj")]
+            (slurp res))
+     :cljs nil))
 
 (defn boot-cell!
   "Evaluates the bootstrap script into a Cell's SCI context.

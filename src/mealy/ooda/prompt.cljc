@@ -2,7 +2,7 @@
   "Pure functions to compile Cell state into LLM prompts.
    Implements the 'Source Code as Prompt' strategy by inlining the frozen
    kernel and bootstrap source into the LLM's context window."
-  (:require [clojure.java.io :as io]
+  (:require #?(:clj [clojure.java.io :as io])
             [clojure.string :as str]
             [mealy.action.core :as action]
             [mealy.subscription.core :as sub]))
@@ -85,13 +85,16 @@
   "Dynamically inspects the mealy.cell.reducer/handle-event multimethod to extract
   the currently registered events."
   []
-  (if-let [mf (resolve 'mealy.cell.reducer/handle-event)]
-    (let [methods-map (methods @mf)
-          events (for [[dispatch-val _] methods-map
-                       :when (keyword? dispatch-val)]
-                   (str "- " dispatch-val))]
-      (str/join "\n" (sort events)))
-    "- Unknown (Multimethod not loaded)"))
+  #?(:clj
+     (if-let [mf (resolve 'mealy.cell.reducer/handle-event)]
+       (let [methods-map (methods @mf)
+             events (for [[dispatch-val _] methods-map
+                          :when (keyword? dispatch-val)]
+                      (str "- " dispatch-val))]
+         (str/join "\n" (sort events)))
+       "- Unknown (Multimethod not loaded)")
+     :cljs
+     "- Unknown (Multimethod not loaded)"))
 
 (defn get-available-bus-topics
   "Dynamically inspects the start-subscription multimethod to extract
@@ -119,11 +122,14 @@
   "Compiles the Cell's bootstrap source code into a context string.
    This gives the LLM visibility into its own cognitive architecture."
   []
-  (if-let [res (io/resource "bootstrap.clj")]
-    (let [source (slurp res)]
-      (str "\nYour OODA Cognitive Pipeline (modifiable via :propose):\n"
-           "```clojure\n" source "\n```"))
-    ""))
+  #?(:clj
+     (if-let [res (io/resource "bootstrap.clj")]
+       (let [source (slurp res)]
+         (str "\nYour OODA Cognitive Pipeline (modifiable via :propose):\n"
+              "```clojure\n" source "\n```"))
+       "")
+     :cljs
+     ""))
 
 (defn compile-state-context
   "Compiles the Cell's state into a context string for LLM consumption.

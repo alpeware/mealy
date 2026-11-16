@@ -2,6 +2,7 @@
 
 (ns mealy.cell.mitosis
   "Pure functions to evaluate complexity and perform state mitosis."
+  (:refer-clojure :exclude [divide])
   (:require [mealy.cell.core :as cell]))
 
 (defn threshold-reached?

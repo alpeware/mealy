@@ -5,10 +5,15 @@
             [sci.core :as sci]))
 
 ;; Keys that must be excluded from persistence/snapshots because they
-;; contain live JVM objects (SCI contexts, compiled fns, etc.).
+;; contain live runtime objects (SCI contexts, compiled fns, etc.).
 (def ^{:doc "Set of state keys that are non-serializable and must be excluded from snapshots."}
   transient-keys
   #{:sci-ctx})
+
+(defn- sci-var?
+  [x]
+  #?(:clj (instance? sci.lang.Var x)
+     :cljs (some? x)))
 
 (defn make-sci-ctx
   "Creates a fresh, isolated SCI context for a cell.
@@ -25,8 +30,8 @@
                                             'blank? str/blank?}}}))
   ([parent-sci-ctx]
    ;; Fork: create a fresh context that starts with the same namespace state
-   ;; as the parent.  SCI does not expose a native fork, so we create a new
-   ;; context with the same namespace map.
+   ;; as the parent. SCI does not expose a native fork across all targets, so
+   ;; we create a new context with the same namespace map.
    (let [ctx (sci/init {:namespaces {'clojure.core.async {'put! a/put!}
                                      'clojure.string {'join str/join
                                                       'replace str/replace
@@ -41,7 +46,7 @@
      (doseq [[ns-sym ns-map] (:namespaces @(:env parent-sci-ctx))
              :when (not= ns-sym 'clojure.core.async)
              [var-sym sci-var] ns-map
-             :when (instance? sci.lang.Var sci-var)]
+             :when (sci-var? sci-var)]
        (swap! (:env ctx) assoc-in [:namespaces ns-sym var-sym] sci-var))
      ctx)))
 

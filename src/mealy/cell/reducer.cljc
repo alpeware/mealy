@@ -11,7 +11,10 @@
     :default          — Safety net for unhandled events
     :observation      — Core invariant: accumulate observations
     :evaluation-error — Self-healing error recovery (non-overridable)
-    :tick             — Source-fed heartbeat (requires Java interop)"
+    :tick             — Source-fed heartbeat
+    :evaluate-consent — Sociocratic consent kernel gate
+    :propose-handler  — Handler proposal kernel gate
+    :adopt-handler    — Handler adoption kernel gate"
   (:require [mealy.intelligence.llm :as llm]
             [mealy.ooda.prompt :as prompt]))
 
@@ -22,7 +25,12 @@
 (def frozen-dispatch-values
   "Set of event-type keywords whose handlers are part of the frozen kernel
   and MUST NOT be replaced by SCI-evaluated bootstrap code."
-  #{:default :observation :evaluation-error :tick})
+  #{:default :observation :evaluation-error :tick
+    :evaluate-consent :propose-handler :adopt-handler})
+
+(def protected-keys
+  "Alias for frozen-dispatch-values used by declarative [:verify] kernel gates."
+  frozen-dispatch-values)
 
 ;; ---------------------------------------------------------------------------
 ;; Extensible event handler multimethod
@@ -41,31 +49,34 @@
   {:state state :actions []})
 
 (defn- make-guarded-handle-event
-  "Creates a proxy MultiFn that delegates to the real handle-event but
+  "Creates a guarded MultiFn that delegates to the real handle-event but
   rejects addMethod calls on frozen dispatch values. This ensures that
   SCI bootstrap code can extend handle-event with new event types but
   cannot overwrite safety-critical frozen kernel handlers."
   []
-  (let [real-mf handle-event]
-    (proxy [clojure.lang.MultiFn] ["handle-event"
-                                   (fn [_state [event-type _]] event-type)
-                                   :default
-                                   (atom (make-hierarchy))]
-      ;; Dispatch to the real multimethod
-      (invoke [state event]
-        (.invoke real-mf state event))
-      ;; Guard: reject writes to frozen dispatch values
-      (addMethod [dispatch-val method]
-        (if (contains? frozen-dispatch-values dispatch-val)
-          (throw (ex-info (str "Cannot override frozen kernel handler: " dispatch-val)
-                          {:dispatch-val dispatch-val :frozen frozen-dispatch-values}))
-          (.addMethod real-mf dispatch-val method))
-        this)
-      ;; Delegate introspection to the real multimethod
-      (getMethodTable []
-        (.getMethodTable real-mf))
-      (getMethod [dispatch-val]
-        (.getMethod real-mf dispatch-val)))))
+  #?(:clj
+     (let [real-mf handle-event]
+       (proxy [clojure.lang.MultiFn] ["handle-event"
+                                      (fn [_state [event-type _]] event-type)
+                                      :default
+                                      (atom (make-hierarchy))]
+         ;; Dispatch to the real multimethod
+         (invoke [state event]
+           (.invoke real-mf state event))
+         ;; Guard: reject writes to frozen dispatch values
+         (addMethod [dispatch-val method]
+           (if (contains? frozen-dispatch-values dispatch-val)
+             (throw (ex-info (str "Cannot override frozen kernel handler: " dispatch-val)
+                             {:dispatch-val dispatch-val :frozen frozen-dispatch-values}))
+             (.addMethod real-mf dispatch-val method))
+           this)
+         ;; Delegate introspection to the real multimethod
+         (getMethodTable []
+           (.getMethodTable real-mf))
+         (getMethod [dispatch-val]
+           (.getMethod real-mf dispatch-val))))
+     :cljs
+     handle-event))
 
 (defn register-reducer-ns!
   "Registers a guarded handle-event proxy into a given SCI context.
@@ -113,17 +124,19 @@
        :actions []})))
 
 ;; ---------------------------------------------------------------------------
-;; :tick — Heartbeat (FROZEN — requires Java interop not available in SCI)
+;; :tick — Heartbeat (FROZEN)
 ;; ---------------------------------------------------------------------------
 
 (defn- epoch-ms->local-str
-  "Converts epoch milliseconds to a human-readable local timestamp string
-   including the day of the week, e.g. 'Monday, 2026-04-14 10:55:24 CDT'."
+  "Converts epoch milliseconds to a human-readable timestamp string."
   [epoch-ms]
-  (let [instant (java.time.Instant/ofEpochMilli epoch-ms)
-        zoned (.atZone instant (java.time.ZoneId/systemDefault))
-        formatter (java.time.format.DateTimeFormatter/ofPattern "EEEE, yyyy-MM-dd HH:mm:ss z")]
-    (.format zoned formatter)))
+  #?(:clj
+     (let [instant (java.time.Instant/ofEpochMilli (long (or epoch-ms 0)))
+           zoned (.atZone instant (java.time.ZoneId/systemDefault))
+           formatter (java.time.format.DateTimeFormatter/ofPattern "EEEE, yyyy-MM-dd HH:mm:ss z")]
+       (.format zoned formatter))
+     :cljs
+     (.toISOString (js/Date. (or epoch-ms 0)))))
 
 (defmethod handle-event :tick
   [state [_ event-data]]

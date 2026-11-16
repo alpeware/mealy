@@ -8,6 +8,10 @@
             [mealy.intelligence.adapters.llama :as llama]
             [mealy.intelligence.core :as intel]))
 
+(defn- now-ms []
+  #?(:clj (System/currentTimeMillis)
+     :cljs (.now js/Date)))
+
 (defn route-llm-request
   "Pure function to select the best provider, construct an HTTP request action,
    and update the state with the selected provider.
@@ -96,7 +100,7 @@
       ;; since it's the most structured. If that fails, use raw body.
       (if (:error response-data)
         {:error true :reason (:reason response-data) :backoff-ms 1000}
-        (let [gemini-result (try (gemini/parse-response response-data) (catch Exception _ nil))]
+        (let [gemini-result (try (gemini/parse-response response-data) (catch #?(:clj Exception :cljs :default) _ nil))]
           (if (and gemini-result (:response gemini-result) (not (:error gemini-result)))
             gemini-result
             (let [body (:body response-data)]
@@ -108,10 +112,10 @@
   [state parsed-response]
   (let [provider-id (get-in state [:memory :active-provider])
         provider (get-in state [:memory :providers provider-id])
-        now-ms (System/currentTimeMillis)]
+        now (now-ms)]
     (if provider-id
       (let [updated-provider (if (:error parsed-response)
-                               (intel/set-backoff provider (or (:backoff-ms parsed-response) 1000) now-ms)
+                               (intel/set-backoff provider (or (:backoff-ms parsed-response) 1000) now)
                                (intel/deduct-budget provider (:tokens parsed-response)))
             new-state (-> state
                           (assoc-in [:memory :providers provider-id] updated-provider)
@@ -142,4 +146,4 @@
             (filterv #(and (map? %) (:type %)) parsed)
             []))
         []))
-    (catch Exception _ [])))
+    (catch #?(:clj Exception :cljs :default) _ [])))

@@ -2,7 +2,15 @@
   "Llama Adapter for Mealy Intelligence.
    Implements a non-blocking Provider Actor that interfaces with a local Llama instance
    (e.g., via the local Ollama REST API)."
-  (:require [cheshire.core :as json]))
+  #?(:clj (:require [cheshire.core :as json])))
+
+(defn- encode-json [m]
+  #?(:clj (json/generate-string m)
+     :cljs (.stringify js/JSON (clj->js m))))
+
+(defn- decode-json [s]
+  #?(:clj (json/parse-string s true)
+     :cljs (js->clj (.parse js/JSON s) :keywordize-keys true)))
 
 (defn build-request
   "Pure function to build the hato request map."
@@ -10,7 +18,7 @@
   {:url (str url "/v1/chat/completions")
    :method :post
    :headers {"Content-Type" "application/json"}
-   :body (json/generate-string
+   :body (encode-json
           {:messages messages
            :max_tokens 262144
            :stop ["<|im_end|>" "<|endoftext|>" "<|end_of_turn|>"]
@@ -23,7 +31,7 @@
   [{:keys [body] :as response-map}]
   (let [status (or (:status response-map) 500)
         parsed-body (if (string? body)
-                      (try (json/parse-string body true) (catch Exception _ body))
+                      (try (decode-json body) (catch #?(:clj Exception :cljs :default) _ body))
                       body)]
     (if (and (>= status 200) (< status 300))
       (let [response-text (-> parsed-body :choices first :message :content)
@@ -36,4 +44,3 @@
         {:error true
          :reason error-msg
          :backoff-ms 1000}))))
-

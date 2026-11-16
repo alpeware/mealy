@@ -290,16 +290,18 @@
   (let [parsed (llm/parse-llm-response state (:response event-data))
         state-updated (llm/update-provider-state state parsed)]
     (if (:error parsed)
-      {:state (-> state-updated
-                  (assoc :phase :idle)
-                  (assoc :last-error (:reason parsed)))
-       :actions []}
+      (or (llm/reroute-on-failure state-updated)
+          {:state (-> state-updated
+                      (assoc :phase :idle)
+                      (assoc :last-error (:reason parsed)))
+           :actions []})
       (let [reply (:response parsed)
             tools-edn (llm/extract-edn-array reply)
             new-state (-> state-updated
                           (assoc :phase :idle)
                           (update-in [:memory :chat] conj
-                                     {:role "assistant" :content reply}))
+                                     {:role "assistant" :content reply})
+                          (update :memory dissoc :llm-routing-context))
             app-action {:type :app-event
                         :event-type :tap-response
                         :content reply}]

@@ -103,12 +103,15 @@
 
 (.addMethod action/execute :stop-subscription
             (with-meta
-              (fn [{:keys [config handle]} _env]
+              (fn [{:keys [config handle]} {:keys [cell-in-chan]}]
                 (if-let [raw-handle (get @subscription-registry handle)]
                   (do
                     ((requiring-resolve 'mealy.subscription.core/stop-subscription) config raw-handle)
-                    (swap! subscription-registry dissoc handle))
-                  (println "Warning: cannot stop subscription, handle not found:" handle)))
+                    (swap! subscription-registry dissoc handle)
+                    (async/put! cell-in-chan [:observation {:type :subscription-stopped :config config :handle handle}]))
+                  (async/put! cell-in-chan [:observation {:type :subscription-stop-failed
+                                                          :handle handle
+                                                          :reason "Handle not found in registry (may have been lost on restart)"}])))
               {:doc "Stop-subscription: stops a running IO source. Params: :config (original config map), :handle (keyword returned by :start-subscription via :subscription-started observation). Example: {:type :stop-subscription :config {:type :tick :interval-ms 5000} :handle :sub-123}"}))
 
 ;; ---------------------------------------------------------------------------
