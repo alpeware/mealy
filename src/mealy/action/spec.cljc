@@ -72,6 +72,19 @@
   (s/keys :req-un [::type :action.http-request/req :action.http-request/callback-event]))
 
 ;; ---------------------------------------------------------------------------
+;; :ipc-request
+;; ---------------------------------------------------------------------------
+
+(s/def :action.ipc-request.req/socket-path string?)
+(s/def :action.ipc-request.req/payload map?)
+(s/def :action.ipc-request/req
+  (s/keys :req-un [:action.ipc-request.req/socket-path
+                   :action.ipc-request.req/payload]))
+(s/def :action.ipc-request/callback-event keyword?)
+(s/def :action/ipc-request
+  (s/keys :req-un [::type :action.ipc-request/req :action.ipc-request/callback-event]))
+
+;; ---------------------------------------------------------------------------
 ;; :bus-publish
 ;; ---------------------------------------------------------------------------
 
@@ -130,6 +143,7 @@
    :eval               :action/eval
    :dry-run-eval       :action/dry-run-eval
    :http-request       :action/http-request
+   :ipc-request        :action/ipc-request
    :bus-publish         :action/bus-publish
    :start-subscription :action/start-subscription
    :stop-subscription  :action/stop-subscription

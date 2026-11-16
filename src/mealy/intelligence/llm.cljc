@@ -5,6 +5,7 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [mealy.intelligence.adapters.gemini :as gemini]
+            [mealy.intelligence.adapters.hatch :as hatch]
             [mealy.intelligence.adapters.llama :as llama]
             [mealy.intelligence.core :as intel]))
 
@@ -33,9 +34,14 @@
              url (:url provider)
              model (:model provider)
              api-key (:api-key provider)
-             req (case (:adapter-type provider)
-                   :gemini (gemini/build-request api-key model messages)
-                   :llama (llama/build-request url model messages))
+             ;; Hatch IPC socket path + slug; defaults are the daemon-owned
+             ;; inference socket (HATCH_SPACE_INFERENCE_SOCKET) and the mealy slug.
+             socket-path (or (:socket-path provider) "/run/hatch/sandbox/space-inference.sock")
+             slug (or (:slug provider) "mealy")
+             [action-type req] (case (:adapter-type provider)
+                                 :gemini [:http-request (gemini/build-request api-key model messages)]
+                                 :llama [:http-request (llama/build-request url model messages)]
+                                 :hatch [:ipc-request (hatch/build-request socket-path slug messages)])
              ;; Store routing context so response handlers can reroute on failure
              new-state (-> state
                            (assoc-in [:memory :active-provider] best-provider-id)
@@ -47,7 +53,7 @@
                                       :fallback fallback-strategy
                                       :exclude-providers (conj exclude best-provider-id)}))]
          {:state new-state
-          :actions [{:type :http-request
+          :actions [{:type action-type
                      :req req
                      :callback-event callback-event}]})
        {:state (-> state
@@ -96,6 +102,7 @@
     (case adapter-type
       :gemini (gemini/parse-response response-data)
       :llama (llama/parse-response response-data)
+      :hatch (hatch/parse-response response-data)
       ;; Fallback: provider unknown (race condition). Try Gemini format first,
       ;; since it's the most structured. If that fails, use raw body.
       (if (:error response-data)

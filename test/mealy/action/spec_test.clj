@@ -72,6 +72,27 @@
       (is (nil? (spec/validate-actions [good-action]))))))
 
 ;; ---------------------------------------------------------------------------
+;; Unit: :ipc-request
+;; ---------------------------------------------------------------------------
+
+(deftest ipc-request-spec
+  (testing "a well-formed :ipc-request passes"
+    (let [good-action {:type :ipc-request
+                       :req {:socket-path "/run/hatch/sandbox/space-inference.sock"
+                             :payload {:kind "complete" :slug "mealy" :prompt "hi"}}
+                       :callback-event :llm-response}]
+      (is (nil? (spec/validate-actions [good-action])))))
+
+  (testing "a malformed :ipc-request (missing :payload) is rejected"
+    (let [bad-action {:type :ipc-request
+                      :req {:socket-path "/run/hatch/sandbox/space-inference.sock"}
+                      :callback-event :llm-response}
+          errors (spec/validate-actions [bad-action])]
+      (is (some? errors) "malformed :ipc-request must be rejected")
+      (is (= 1 (count errors)))
+      (is (= bad-action (:action (first errors)))))))
+
+;; ---------------------------------------------------------------------------
 ;; Unit: unknown types pass through (extensibility)
 ;; ---------------------------------------------------------------------------
 

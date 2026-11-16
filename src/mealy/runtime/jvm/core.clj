@@ -9,6 +9,7 @@
             [mealy.cell.core :as cell]
             [mealy.cell.reducer :as reducer]
             [mealy.intelligence.llm :as llm]
+            [mealy.runtime.jvm.ipc :as ipc]
             [mealy.runtime.jvm.store :as store]
             [mealy.runtime.protocols :as p]))
 
@@ -78,6 +79,21 @@
                                (async/put! cell-in-chan [callback-event {:error true :reason (.getMessage cause)}])))
                            nil))))))
               {:doc "HTTP-request: async HTTP call via hato. Params: :req (hato request map with :url, :method, optional :headers, :body), :callback-event (keyword — the event type to emit with the response). JSON response bodies are automatically parsed into EDN based on content-type headers. Example: {:type :http-request :req {:url \"https://api.example.com/data\" :method :get} :callback-event :api-response}"}))
+
+(.addMethod action/execute :ipc-request
+            (with-meta
+              (fn [{:keys [req callback-event]} env]
+                (let [cell-in-chan (or (:cell-in-chan env) (:in-chan env))
+                      socket-path (:socket-path req)
+                      payload (:payload req)
+                      timeout-ms (or (:timeout-ms req) 120000)]
+                  (future
+                    (try
+                      (let [resp (ipc/send-ipc-request! socket-path payload timeout-ms)]
+                        (async/put! cell-in-chan [callback-event {:response {:status 200 :body resp}}]))
+                      (catch Exception e
+                        (async/put! cell-in-chan [callback-event {:error true :reason (.getMessage e)}]))))))
+              {:doc "IPC-request: async Unix-domain-socket call speaking length-prefixed JSON frames (4-byte big-endian length + UTF-8 JSON). Params: :req {:socket-path <string> :payload <map> :timeout-ms <long, optional, default 120000>}, :callback-event (keyword — the event type to emit with the response). The decoded response map is delivered as {:response {:status 200 :body <map>}}; failures as {:error true :reason <string>}. Used by the :hatch intelligence adapter (Hatch daemon inference socket). Example: {:type :ipc-request :req {:socket-path \"/run/hatch/sandbox/space-inference.sock\" :payload {:kind \"complete\" :slug \"mealy\" :prompt \"hi\"}} :callback-event :llm-response}"}))
 
 (.addMethod action/execute :bus-publish
             (with-meta

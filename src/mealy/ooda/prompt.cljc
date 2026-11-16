@@ -43,6 +43,7 @@
        "  :inject-event   — {:type :inject-event :event <vector>}\n"
        "  :eval           — {:type :eval :code <string>}\n"
        "  :http-request   — {:type :http-request :req {:url <string> :method <:get|:post|...>} :callback-event <keyword>}\n"
+       "  :ipc-request    — {:type :ipc-request :req {:socket-path <string> :payload <map>} :callback-event <keyword>}\n"
        "  :bus-publish     — {:type :bus-publish :topic <keyword> :event <map>}\n"
        "  :start-subscription — {:type :start-subscription :config {:type <keyword> ...}}\n"
        "  :stop-subscription  — {:type :stop-subscription :config <map> :handle <keyword>}\n"
