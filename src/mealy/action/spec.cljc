@@ -85,6 +85,29 @@
   (s/keys :req-un [::type :action.ipc-request/req :action.ipc-request/callback-event]))
 
 ;; ---------------------------------------------------------------------------
+;; :agy-turn
+;; ---------------------------------------------------------------------------
+
+(s/def :action.agy-turn.req/model string?)
+(s/def :action.agy-turn.req/working-dir string?)
+(s/def :action.agy-turn.req/frame map?)
+(s/def :action.agy-turn.req/prompt string?)
+(s/def :action.agy-turn.req/ndjson-line string?)
+(s/def :action.agy-turn.req/timeout-ms pos-int?)
+(s/def :action.agy-turn.req/stream-log-path string?)
+(s/def :action.agy-turn/req
+  (s/keys :req-un [:action.agy-turn.req/model
+                   :action.agy-turn.req/working-dir
+                   :action.agy-turn.req/frame]
+          :opt-un [:action.agy-turn.req/prompt
+                   :action.agy-turn.req/ndjson-line
+                   :action.agy-turn.req/timeout-ms
+                   :action.agy-turn.req/stream-log-path]))
+(s/def :action.agy-turn/callback-event keyword?)
+(s/def :action/agy-turn
+  (s/keys :req-un [::type :action.agy-turn/req :action.agy-turn/callback-event]))
+
+;; ---------------------------------------------------------------------------
 ;; :bus-publish
 ;; ---------------------------------------------------------------------------
 
@@ -144,6 +167,7 @@
    :dry-run-eval       :action/dry-run-eval
    :http-request       :action/http-request
    :ipc-request        :action/ipc-request
+   :agy-turn           :action/agy-turn
    :bus-publish         :action/bus-publish
    :start-subscription :action/start-subscription
    :stop-subscription  :action/stop-subscription

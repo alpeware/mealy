@@ -10,6 +10,7 @@
             [mealy.cell.reducer :as reducer]
             [mealy.intelligence.llm :as llm]
             [mealy.runtime.jvm.ipc :as ipc]
+            [mealy.runtime.jvm.process :as process]
             [mealy.runtime.jvm.store :as store]
             [mealy.runtime.protocols :as p]))
 
@@ -94,6 +95,18 @@
                       (catch Exception e
                         (async/put! cell-in-chan [callback-event {:error true :reason (.getMessage e)}]))))))
               {:doc "IPC-request: async Unix-domain-socket call speaking length-prefixed JSON frames (4-byte big-endian length + UTF-8 JSON). Params: :req {:socket-path <string> :payload <map> :timeout-ms <long, optional, default 120000>}, :callback-event (keyword — the event type to emit with the response). The decoded response map is delivered as {:response {:status 200 :body <map>}}; failures as {:error true :reason <string>}. Used by the :hatch intelligence adapter (Hatch daemon inference socket). Example: {:type :ipc-request :req {:socket-path \"/run/hatch/sandbox/space-inference.sock\" :payload {:kind \"complete\" :slug \"mealy\" :prompt \"hi\"}} :callback-event :llm-response}"}))
+
+(.addMethod action/execute :agy-turn
+            (with-meta
+              (fn [{:keys [req callback-event]} env]
+                (let [cell-in-chan (or (:cell-in-chan env) (:in-chan env))]
+                  (future
+                    (try
+                      (let [resp (process/send-agy-turn! req)]
+                        (async/put! cell-in-chan [callback-event {:response {:status 200 :body resp}}]))
+                      (catch Exception e
+                        (async/put! cell-in-chan [callback-event {:error true :reason (.getMessage e)}]))))))
+              {:doc "Agy-turn: async turn over a long-lived headless `agy --input-format stream-json --output-format stream-json` process. Params: :req {:model <string> :working-dir <string> :frame <map> :timeout-ms <long, optional, default 120000> :stream-log-path <string, optional>}, :callback-event (keyword). Preserves conversation state across turns per [working-dir model] session. Example: {:type :agy-turn :req {:model \"gemini-3.8-flash-low\" :working-dir \".\" :frame {\"event\" \"user\" \"message\" {\"content\" \"hi\"}}} :callback-event :llm-response}"}))
 
 (.addMethod action/execute :bus-publish
             (with-meta

@@ -93,6 +93,30 @@
       (is (= bad-action (:action (first errors)))))))
 
 ;; ---------------------------------------------------------------------------
+;; Unit: :agy-turn
+;; ---------------------------------------------------------------------------
+
+(deftest agy-turn-spec
+  (testing "a well-formed :agy-turn passes"
+    (let [good-action {:type :agy-turn
+                       :req {:model "gemini-3.8-flash-low"
+                             :working-dir "/tmp"
+                             :frame {"event" "user"
+                                     "message" {"content" "user: hi"}}}
+                       :callback-event :llm-response}]
+      (is (nil? (spec/validate-actions [good-action])))))
+
+  (testing "a malformed :agy-turn (missing :frame) is rejected"
+    (let [bad-action {:type :agy-turn
+                      :req {:model "gemini-3.8-flash-low"
+                            :working-dir "/tmp"}
+                      :callback-event :llm-response}
+          errors (spec/validate-actions [bad-action])]
+      (is (some? errors) "malformed :agy-turn must be rejected")
+      (is (= 1 (count errors)))
+      (is (= bad-action (:action (first errors)))))))
+
+;; ---------------------------------------------------------------------------
 ;; Unit: unknown types pass through (extensibility)
 ;; ---------------------------------------------------------------------------
 
