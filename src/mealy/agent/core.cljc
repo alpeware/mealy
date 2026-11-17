@@ -372,13 +372,13 @@ Syntax rules: use square brackets for bindings and parameters: [x], [k v], vecto
                           (seq xml-matches) (vec xml-matches)
                           (seq tool-call-matches) (vec tool-call-matches)
                           allow-loose?
-                          (let [raw-fn-pattern #"\((?:defn|def|range|take|filter|map|reduce|\+|\-|\*|\/|list-files|slurp|system-info|println)\b[^\)]*\)"
+                          (let [raw-fn-pattern #"\((?:defn|def|range|take|filter|map|reduce|\+|\-|\*|/|list-files|slurp|system-info|println)\b[^\)]*\)"
                                 raw-matches (mapv str/trim (re-seq raw-fn-pattern s))]
                             (cond
                               (seq raw-matches) (vec raw-matches)
                               :else (if-let [sexpr (extract-balanced-sexpr s)]
                                       (let [trimmed (str/trim sexpr)]
-                                        (if (and (> (count trimmed) 3) (re-find #"^\([a-zA-Z\+\-\*\/0-9]" trimmed))
+                                        (if (and (> (count trimmed) 3) (re-find #"^\([a-zA-Z\+\-\*/0-9]" trimmed))
                                           [trimmed]
                                           []))
                                       [])))

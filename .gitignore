@@ -14,5 +14,6 @@ pom.xml.asc
 .cpcache/
 .clojure-env/
 .clj-kondo/.cache
+.cljs_node_repl/
 dev/resources/public/js/
 *~

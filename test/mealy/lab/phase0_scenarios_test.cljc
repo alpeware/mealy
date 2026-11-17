@@ -6,6 +6,8 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [mealy.agent.core :as agent-core]
+            [mealy.intelligence.adapters.agy :as agy]
             [mealy.lab.phase0 :as phase0]))
 
 ;; =============================================================================
@@ -160,3 +162,29 @@
                       st0 "builder-stewards" {"cmd" "remediate" "bip_id" "BIP-LAB-001"})]
         (is (false? (:ok resp)))
         (is (= "undefined-verb-remediate-use-bip-submit-v2" (:error resp)))))))
+
+(deftest scenario-10-mealy-cljc-nodejs-regex-and-agy-adapter-parity
+  (testing "F-D29-5: extract-clojure-code-blocks compiles and runs without regex syntax error on Node.js and JVM"
+    (let [text "Here is a function: (/ 10 2) and also (defn foo [x] (* x 2))"
+          blocks (agent-core/extract-clojure-code-blocks text)]
+      (is (sequential? blocks))
+      (is (seq blocks))))
+
+  (testing "F-D29-7: 6 retired model slugs are rejected by valid-model?"
+    (let [retired ["gemini-3-flash"
+                   "claude-opus-4-6"
+                   "claude-sonnet-4-6"
+                   "gemini-3.1-pro-high"
+                   "gpt-5.4-medium"
+                   "muse-spark"]]
+      (doseq [m retired]
+        (is (false? (agy/valid-model? m)) (str "Model " m " should be rejected")))
+      (is (true? (agy/valid-model? "gemini-3.8-flash-low")))
+      (is (true? (agy/valid-model? "claude-opus-5-5-high")))))
+
+  (testing "F-D29-7: agy/parse-response accepts top-level :events map"
+    (let [mock-events [{:event "result" :result {:response "hello"} :usage {:total_tokens 42}}]
+          res (agy/parse-response {:events mock-events})]
+      (is (nil? (:error res)))
+      (is (= "hello" (:response res)))
+      (is (= 42 (:tokens res))))))

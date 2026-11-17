@@ -52,13 +52,7 @@
     "claude-sonnet-5-5-low"
     "claude-sonnet-5-5-medium"
     "claude-sonnet-5-5-high"
-    "gpt-oss-120b-medium"
-    "claude-opus-4-6"
-    "claude-sonnet-4-6"
-    "gemini-3.1-pro-high"
-    "gemini-3-flash"
-    "gpt-5.4-medium"
-    "muse-spark"})
+    "gpt-oss-120b-medium"})
 
 (def default-model
   "Default headless `agy` model when none is specified in provider config."
@@ -290,7 +284,10 @@
    on success, or `{:error true :reason <string> :backoff-ms <long>}` on failure."
   [response-map]
   (let [status (or (:status response-map) 200)
-        body (:body response-map)]
+        body (if (contains? response-map :body)
+               (:body response-map)
+               (when (:events response-map)
+                 (:events response-map)))]
     (cond
       (:error response-map)
       (let [reason (or (:reason response-map)
