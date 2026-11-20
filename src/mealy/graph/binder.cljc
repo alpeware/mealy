@@ -56,7 +56,7 @@
   "Set of capability requirement keys treated as specialization overrides rather than strict attribute filters."
   #{:type :optional? :ast :in :out :backend :session :generate-fn :forward-fn :decode :eval-fn :tool-eval-fn
     :sandbox :timeout-ms :quiet? :quiet :printed :n :deps :tests :tracker-session
-    :bridge-fn :transport-fn :min-balance :subnet-id})
+    :bridge-fn :transport-fn :min-balance :subnet-id :model :mode :working-dir :live-fn})
 
 (defn match-capability?
   "Returns true if `cap-attrs` satisfies `req-spec`.
@@ -113,7 +113,7 @@
              matching-cap
              (let [has-overrides? (and (map? req-spec)
                                        (some #(contains? req-spec %)
-                                             [:backend :session :generate-fn :forward-fn :decode :sandbox :timeout-ms :eval-fn :quiet? :n :deps :tests :ast :in :out :tool-eval-fn :tracker-session :bridge-fn :transport-fn :min-balance :subnet-id]))
+                                             [:backend :session :generate-fn :forward-fn :decode :sandbox :timeout-ms :eval-fn :quiet? :n :deps :tests :ast :in :out :tool-eval-fn :tracker-session :bridge-fn :transport-fn :min-balance :subnet-id :model :mode :working-dir :live-fn]))
                    cap-inst (if has-overrides?
                               (let [specialized-attrs (merge (:attrs matching-cap) (dissoc req-spec :optional?))
                                     device-ctx {:cas-store (:cas-store device-inst) :device-id (:id device-inst)}

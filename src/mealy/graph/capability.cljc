@@ -1,6 +1,6 @@
 #?(:clj (ns mealy.graph.capability
           "Extensible Capability Service Provider Interface (SPI) and built-in capabilities:
-           :eval/sci, :storage/cas, :io/terminal, :compute/einsum, :compute/state-tracker, and :net/bitecho.
+           :eval/sci, :storage/cas, :io/terminal, :compute/einsum, :compute/agy, :compute/state-tracker, and :net/bitecho.
            100% cross-platform .cljc (JVM, Node.js, Browser)."
           {:clj-kondo/config '{:linters {:missing-docstring {:level :off}}}}
           (:require [clojure.java.io :as io]
@@ -8,17 +8,20 @@
                     [clojure.string :as str]
                     [mealy.agent.core :as agent-core]
                     [mealy.capability.bitecho :as bitecho-cap]
-                    [mealy.graph.cas :as cas]))
+                    [mealy.graph.cas :as cas]
+                    [mealy.intelligence.adapters.agy :as agy]
+                    [mealy.runtime.jvm.process :as agy-proc]))
    :cljs (ns mealy.graph.capability
            "Extensible Capability Service Provider Interface (SPI) and built-in capabilities:
-            :eval/sci, :storage/cas, :io/terminal, :compute/einsum, :compute/state-tracker, and :net/bitecho.
+            :eval/sci, :storage/cas, :io/terminal, :compute/einsum, :compute/agy, :compute/state-tracker, and :net/bitecho.
             100% cross-platform .cljc (JVM, Node.js, Browser)."
            {:clj-kondo/config '{:linters {:missing-docstring {:level :off}}}}
            (:require [clojure.set :as set]
                      [clojure.string :as str]
                      [mealy.agent.core :as agent-core]
                      [mealy.capability.bitecho :as bitecho-cap]
-                     [mealy.graph.cas :as cas])))
+                     [mealy.graph.cas :as cas]
+                     [mealy.intelligence.adapters.agy :as agy])))
 
 (defn- nano-time []
   #?(:clj (System/nanoTime)
@@ -135,7 +138,7 @@
                                       (eval-fn code-str (or turn timeout-ms))
                                       (catch #?(:clj clojure.lang.ArityException :cljs :default) _
                                         (eval-fn code-str))))))
-                          tool-ms (/ (- (nano-time) t0) 1e6)
+                          tool-ms (double (or (:tool-ms res) (/ (- (nano-time) t0) 1e6)))
                           ret (assoc res :tool-ms tool-ms :code code-str :turn turn)]
                       {:result [ret]}))
         stop-fn (fn [this]
@@ -330,6 +333,83 @@
       :attrs cap-attrs
       :state state
       :start-fn start-fn
+      :invoke-fn invoke-fn})))
+
+;; -----------------------------------------------------------------------------
+;; 2.4b :compute/agy (Frontier Headless Agy LLM Capability)
+;; -----------------------------------------------------------------------------
+
+(defmethod build-capability :compute/agy
+  [cap-attrs device-ctx]
+  (let [id (:id cap-attrs)
+        model (str (or (:model cap-attrs) agy/default-model))
+        mode (or (:mode cap-attrs) :seeded-mock)
+        state (atom {:device-ctx device-ctx
+                     :model model
+                     :mode mode})
+        invoke-fn (fn [this _in-port payload _cas-store]
+                    (let [prompt (if (map? payload) (:prompt payload) (str (or payload "")))
+                          eff-model (str (or (when (map? payload) (:model payload))
+                                             (:model (:attrs this))
+                                             model))
+                          eff-mode (or (when (map? payload) (:mode payload))
+                                       (:mode (:attrs this))
+                                       mode)
+                          gen-fn (or (when (map? payload) (:generate-fn payload))
+                                     (:generate-fn (:attrs this))
+                                     (get @(:state this) :generate-fn))
+                          t0 (nano-time)
+                          gen-res (cond
+                                    (and (not= eff-mode :live-hybrid) (ifn? gen-fn))
+                                    (call-generate-fn gen-fn nil prompt (if (map? payload) payload {}))
+
+                                    (= eff-mode :live-hybrid)
+                                    (if (ifn? (:live-fn (:attrs this)))
+                                      ((:live-fn (:attrs this)) prompt {:model eff-model})
+                                      #?(:clj
+                                         (let [req (agy/build-request prompt {:model eff-model
+                                                                              :working-dir (or (:working-dir (:attrs this)) ".")
+                                                                              :timeout-ms (or (:timeout-ms (:attrs this)) agy/default-timeout-ms)})
+                                               raw-turn (agy-proc/send-agy-turn! req)
+                                               parsed (agy/parse-response {:status 200 :body raw-turn})
+                                               out-text (str (or (:response parsed) ""))]
+                                           {:text out-text
+                                            :model eff-model
+                                            :prompt-tokens (max 1 (quot (count prompt) 4))
+                                            :new-tokens (max 1 (long (or (:tokens parsed) (quot (count out-text) 4))))
+                                            :tool-calls (long (or (:tool-calls parsed) 0))})
+                                         :cljs
+                                         {:text prompt
+                                          :model eff-model
+                                          :prompt-tokens 1
+                                          :new-tokens 1
+                                          :tool-calls 0}))
+
+                                    (ifn? gen-fn)
+                                    (call-generate-fn gen-fn nil prompt (if (map? payload) payload {}))
+
+                                    :else
+                                    {:text (str prompt)
+                                     :model eff-model
+                                     :prompt-tokens (max 1 (quot (count prompt) 4))
+                                     :new-tokens 8
+                                     :tool-calls 0})
+                          model-ms (/ (- (nano-time) t0) 1e6)
+                          reply-val (if (map? gen-res)
+                                      (assoc gen-res
+                                             :model (or (:model gen-res) eff-model)
+                                             :tool-calls (long (or (:tool-calls gen-res) 0))
+                                             :model-ms (double (or (:total-ms gen-res) model-ms)))
+                                      {:text (str gen-res)
+                                       :model eff-model
+                                       :tool-calls 0
+                                       :model-ms model-ms})]
+                      {:reply [reply-val]}))]
+    (make-capability-instance
+     {:id id
+      :type :compute/agy
+      :attrs cap-attrs
+      :state state
       :invoke-fn invoke-fn})))
 
 ;; -----------------------------------------------------------------------------

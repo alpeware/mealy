@@ -102,20 +102,24 @@
 
        "send"
        (let [peer (or (:peer p) (:to p) (get p "peer"))
-             msg (or (:message p) (:msg p) (get p "message") (when (string? payload) payload))]
+             msg (or (:message p) (:msg p) (get p "message") (when (string? payload) payload))
+             amt (or (:amount p) (get p "amount") (:burn p) (get p "burn") (:cost p) (get p "cost"))]
          (cond-> {"cmd" "send"
                   "peer" (str (or peer ""))
                   "message" (str (or msg ""))}
            subnet-id (assoc "subnet_id" (str subnet-id))
-           (some? min-bal) (assoc "min_balance" (long min-bal))))
+           (some? min-bal) (assoc "min_balance" (long min-bal))
+           (some? amt) (assoc "amount" (long amt) "burn" (long amt))))
 
        "broadcast"
        (let [sid (or subnet-id "global")
-             msg (or (:message p) (:msg p) (get p "message") (when (string? payload) payload))]
+             msg (or (:message p) (:msg p) (get p "message") (when (string? payload) payload))
+             amt (or (:amount p) (get p "amount") (:burn p) (get p "burn") (:cost p) (get p "cost"))]
          (cond-> {"cmd" "broadcast"
                   "subnet_id" (str sid)
                   "message" (str (or msg ""))}
-           (some? min-bal) (assoc "min_balance" (long min-bal))))
+           (some? min-bal) (assoc "min_balance" (long min-bal))
+           (some? amt) (assoc "amount" (long amt) "burn" (long amt))))
 
        ;; Generic fallback for any other Bitecho daemon verb (e.g. bounty-create, bip-submit, bip-status)
        (let [base-map (into {"cmd" verb}
