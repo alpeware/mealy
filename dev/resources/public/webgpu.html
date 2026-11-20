@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mealy WebGPU Inference PoC</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: #0d1117;
+      color: #e6edf3;
+      max-width: 860px;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.35rem; margin-bottom: 0.25rem; }
+    .sub { color: #8b949e; font-size: 0.85rem; margin-bottom: 1.25rem; }
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+    .status { font-size: 0.85rem; color: #79c0ff; white-space: pre-wrap; }
+    .status.error { color: #ff7b72; }
+    .status.ready { color: #56d364; }
+    label { display: block; font-size: 0.85rem; color: #8b949e; margin-bottom: 0.35rem; }
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      min-height: 84px;
+      background: #0d1117;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 0.65rem;
+      font-family: inherit;
+      font-size: 0.95rem;
+      resize: vertical;
+    }
+    .controls {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      margin-top: 0.75rem;
+      flex-wrap: wrap;
+    }
+    input[type="number"] {
+      width: 72px;
+      background: #0d1117;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 0.4rem 0.5rem;
+      font-family: inherit;
+    }
+    button {
+      background: #238636;
+      color: #ffffff;
+      border: 1px solid #2ea043;
+      border-radius: 6px;
+      padding: 0.5rem 1.1rem;
+      font-family: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    pre#output {
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 0.85rem;
+      min-height: 110px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.95rem;
+      margin: 0.5rem 0 0 0;
+    }
+    #metrics { font-size: 0.8rem; color: #8b949e; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Mealy WebGPU Inference PoC</h1>
+  <div class="sub">clj-einsum <code>:uop-webgpu</code> WGSL shaders &rarr; Browser WebGPU compute (GPT-2 / Gemma 4 E2B INT4)</div>
+
+  <div class="card">
+    <div id="status" class="status">Initializing WebGPU...</div>
+  </div>
+
+  <div class="card">
+    <label for="prompt">Prompt</label>
+    <textarea id="prompt">The capital of France is</textarea>
+    <div class="controls">
+      <label for="max-tokens" style="margin: 0;">Max new tokens:</label>
+      <input id="max-tokens" type="number" min="1" max="100" value="24" />
+      <button id="submit-btn" disabled>Generate</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>Output</label>
+    <pre id="output"></pre>
+    <div id="metrics"></div>
+  </div>
+
+  <script src="/js/webgpu.js"></script>
+</body>
+</html>
