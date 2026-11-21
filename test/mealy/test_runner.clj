@@ -22,6 +22,7 @@
             [mealy.runtime.jvm.process-test]
             [mealy.runtime.jvm.store-test]
             [mealy.runtime.protocols-test]
+            [mealy.sandbox-test]
             [mealy.sociocracy-integration-test]
             [mealy.subscription.core-test]))
 
