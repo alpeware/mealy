@@ -10,10 +10,11 @@
                     [mealy.capability.bitecho :as bitecho-cap]
                     [mealy.graph.cas :as cas]
                     [mealy.intelligence.adapters.agy :as agy]
+                    [mealy.intelligence.port :as intel-port]
                     [mealy.runtime.jvm.process :as agy-proc]))
    :cljs (ns mealy.graph.capability
            "Extensible Capability Service Provider Interface (SPI) and built-in capabilities:
-            :eval/sci, :storage/cas, :io/terminal, :compute/einsum, :compute/agy, :compute/state-tracker, and :net/bitecho.
+            :eval/sci, :storage/cas, :io/terminal, :intelligence/port, :compute/einsum, :compute/agy, :compute/state-tracker, and :net/bitecho.
             100% cross-platform .cljc (JVM, Node.js, Browser)."
            {:clj-kondo/config '{:linters {:missing-docstring {:level :off}}}}
            (:require [clojure.set :as set]
@@ -21,7 +22,8 @@
                      [mealy.agent.core :as agent-core]
                      [mealy.capability.bitecho :as bitecho-cap]
                      [mealy.graph.cas :as cas]
-                     [mealy.intelligence.adapters.agy :as agy])))
+                     [mealy.intelligence.adapters.agy :as agy]
+                     [mealy.intelligence.port :as intel-port])))
 
 (defn- nano-time []
   #?(:clj (System/nanoTime)
@@ -235,26 +237,57 @@
       :invoke-fn invoke-fn})))
 
 ;; -----------------------------------------------------------------------------
+;; 2.3b :intelligence/port (MEALY-BIP-001 M2 Canonical Intelligence Port)
+;; -----------------------------------------------------------------------------
+
+(defmethod build-capability :intelligence/port
+  [cap-attrs device-ctx]
+  (let [id (:id cap-attrs)
+        state (atom {:device-ctx device-ctx
+                     :port (or (:port cap-attrs) (:generate-fn cap-attrs))})
+        start-fn (fn [this]
+                   (when-let [p (or (:port @(:state this)) (:port cap-attrs) (:generate-fn cap-attrs))]
+                     (let [started (intel-port/start-port! p cap-attrs)]
+                       (swap! (:state this) assoc :port started)))
+                   this)
+        invoke-fn (fn [this _in-port payload _cas-store]
+                    (let [p (or (when (map? payload) (:port payload))
+                                (:port @(:state this))
+                                (:port cap-attrs)
+                                (:generate-fn cap-attrs))
+                          defaults (select-keys cap-attrs [:model :session :opts])
+                          t0 (nano-time)
+                          resp (intel-port/invoke-port! p payload defaults)
+                          model-ms (/ (- (nano-time) t0) 1e6)
+                          reply-val (assoc resp :model-ms (double (or (:model-ms resp) (:total-ms resp) model-ms)))]
+                      {:reply [reply-val]}))
+        stop-fn (fn [this]
+                  (when-let [p (:port @(:state this))]
+                    (intel-port/stop-port! p))
+                  (swap! (:state this) dissoc :port)
+                  nil)]
+    (make-capability-instance
+     {:id id
+      :type :intelligence/port
+      :attrs cap-attrs
+      :state state
+      :start-fn start-fn
+      :invoke-fn invoke-fn
+      :stop-fn stop-fn})))
+
+;; -----------------------------------------------------------------------------
 ;; 2.4 :compute/einsum (Declarative Tensor Logic & Model Execution)
 ;; -----------------------------------------------------------------------------
 
-(defn- call-generate-fn
+(defn- invoke-canonical-generate
+  "Invokes a canonical 1-arity intelligence port or `(fn [req] ...)` directly
+   without 3->2->1 ArityException probing (MEALY-BIP-001 M2)."
   [gen-fn session prompt opts]
-  (cond
-    (and session opts)
-    (try (gen-fn session prompt opts)
-         (catch #?(:clj clojure.lang.ArityException :cljs :default) _
-           (try (gen-fn session prompt)
-                (catch #?(:clj clojure.lang.ArityException :cljs :default) _
-                  (gen-fn prompt)))))
-    session
-    (try (gen-fn session prompt)
-         (catch #?(:clj clojure.lang.ArityException :cljs :default) _
-           (gen-fn prompt)))
-    :else
-    (try (gen-fn prompt)
-         (catch #?(:clj clojure.lang.ArityException :cljs :default) _
-           (gen-fn session prompt)))))
+  (let [req (intel-port/normalize-request prompt (cond-> {:opts (or opts {})}
+                                                   (some? session) (assoc :session session)))]
+    (if (satisfies? intel-port/IIntelligencePort gen-fn)
+      (intel-port/generate! gen-fn req)
+      (gen-fn req))))
 
 (defmethod build-capability :compute/einsum
   [cap-attrs device-ctx]
@@ -285,7 +318,7 @@
                                          (:generate-fn session))
                               t0 (nano-time)
                               gen-res (if gen-fn
-                                        (call-generate-fn gen-fn session prompt effective-opts)
+                                        (invoke-canonical-generate gen-fn session prompt effective-opts)
                                         {:text (str prompt)})
                               model-ms (/ (- (nano-time) t0) 1e6)
                               reply-val (if (map? gen-res)
@@ -361,7 +394,7 @@
                           t0 (nano-time)
                           gen-res (cond
                                     (and (not= eff-mode :live-hybrid) (ifn? gen-fn))
-                                    (call-generate-fn gen-fn nil prompt (if (map? payload) payload {}))
+                                    (invoke-canonical-generate gen-fn nil prompt (if (map? payload) payload {}))
 
                                     (= eff-mode :live-hybrid)
                                     (if (ifn? (:live-fn (:attrs this)))
@@ -386,7 +419,7 @@
                                           :tool-calls 0}))
 
                                     (ifn? gen-fn)
-                                    (call-generate-fn gen-fn nil prompt (if (map? payload) payload {}))
+                                    (invoke-canonical-generate gen-fn nil prompt (if (map? payload) payload {}))
 
                                     :else
                                     {:text (str prompt)

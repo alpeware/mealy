@@ -61,33 +61,73 @@
         (namespace-or-name dst-node) ":" (name dst-port) ":"
         (pr-str (canonicalize-for-hash payload)))))
 
+(defn validate-chain-tip!
+  "Validates a chain-tip map `{:tx <non-neg-int> :prev-hash <non-blank-string>}`.
+   Returns the normalized map or throws `ex-info` loudly."
+  [chain-tip]
+  (when-not (map? chain-tip)
+    (throw (ex-info "Invalid chain-tip: expected map with :tx and :prev-hash"
+                    {:chain-tip chain-tip})))
+  (let [tx (:tx chain-tip)
+        prev-hash (:prev-hash chain-tip)]
+    (when-not (and (integer? tx) (>= (long tx) 0))
+      (throw (ex-info "Invalid chain-tip :tx: expected non-negative integer"
+                      {:chain-tip chain-tip})))
+    (when-not (and (string? prev-hash) (not (str/blank? prev-hash)))
+      (throw (ex-info "Invalid chain-tip :prev-hash: expected non-blank hash string"
+                      {:chain-tip chain-tip})))
+    {:tx (long tx) :prev-hash prev-hash}))
+
+(defn event-log-tip
+  "Returns the `{:tx <long> :prev-hash <string>}` chain tip for a compiled graph
+   instance or an event-log sequence. Empty logs return `{:tx 0 :prev-hash GENESIS-HASH}`."
+  [graph-or-log]
+  (cond
+    (and (map? graph-or-log) (contains? graph-or-log :tx) (contains? graph-or-log :prev-hash))
+    {:tx (long (:tx graph-or-log))
+     :prev-hash (:prev-hash graph-or-log)}
+
+    (sequential? graph-or-log)
+    (if-let [last-env (last graph-or-log)]
+      {:tx (long (:event/tx last-env))
+       :prev-hash (:event/hash last-env)}
+      {:tx 0 :prev-hash GENESIS-HASH})
+
+    :else
+    {:tx 0 :prev-hash GENESIS-HASH}))
+
 (defn verify-event-log-chain
   "Pure function verifying that event-log forms a valid, tamper-evident cryptographic hash chain.
+   Optional `start-tip` (`{:tx <non-neg-int> :prev-hash <string>}`) verifies a continuation
+   segment starting immediately after `start-tip` (defaults to `{:tx 0 :prev-hash GENESIS-HASH}`).
    Throws ex-info if any envelope is tampered or sequence is broken; returns true if valid."
-  [event-log]
-  (loop [envs event-log
-         expected-tx 1
-         expected-prev GENESIS-HASH]
-    (if (empty? envs)
-      true
-      (let [env (first envs)
-            tx (:event/tx env)
-            prev-h (:event/prev-hash env)
-            h (:event/hash env)
-            [src-n src-p] (:event/source env)
-            [dst-n dst-p] (:event/target env)
-            payload (:event/payload env)]
-        (when-not (= tx expected-tx)
-          (throw (ex-info "Invalid transaction index in event chain"
-                          {:expected-tx expected-tx :actual-tx tx :envelope env})))
-        (when-not (= prev-h expected-prev)
-          (throw (ex-info "Previous hash mismatch in event chain"
-                          {:expected-prev expected-prev :actual-prev prev-h :tx tx :envelope env})))
-        (let [calc-h (compute-event-hash prev-h [src-n src-p] [dst-n dst-p] payload)]
-          (when-not (= h calc-h)
-            (throw (ex-info "Event hash mismatch (tampered payload or envelope)"
-                            {:expected-hash calc-h :actual-hash h :tx tx :envelope env}))))
-        (recur (rest envs) (inc expected-tx) h)))))
+  ([event-log]
+   (verify-event-log-chain event-log {:tx 0 :prev-hash GENESIS-HASH}))
+  ([event-log start-tip]
+   (let [{:keys [tx prev-hash]} (validate-chain-tip! start-tip)]
+     (loop [envs event-log
+            expected-tx (inc tx)
+            expected-prev prev-hash]
+       (if (empty? envs)
+         true
+         (let [env (first envs)
+               env-tx (:event/tx env)
+               prev-h (:event/prev-hash env)
+               h (:event/hash env)
+               [src-n src-p] (:event/source env)
+               [dst-n dst-p] (:event/target env)
+               payload (:event/payload env)]
+           (when-not (= env-tx expected-tx)
+             (throw (ex-info "Invalid transaction index in event chain"
+                             {:expected-tx expected-tx :actual-tx env-tx :envelope env})))
+           (when-not (= prev-h expected-prev)
+             (throw (ex-info "Previous hash mismatch in event chain"
+                             {:expected-prev expected-prev :actual-prev prev-h :tx env-tx :envelope env})))
+           (let [calc-h (compute-event-hash prev-h [src-n src-p] [dst-n dst-p] payload)]
+             (when-not (= h calc-h)
+               (throw (ex-info "Event hash mismatch (tampered payload or envelope)"
+                               {:expected-hash calc-h :actual-hash h :tx env-tx :envelope env}))))
+           (recur (rest envs) (inc expected-tx) h)))))))
 
 ;; -----------------------------------------------------------------------------
 ;; 2. Frozen Kernel [:verify] Gate Helper
@@ -280,19 +320,58 @@
                  dst (nth child 2)]
              (swap! conns-atom update src (fnil conj []) dst)))))
 
-     {:attrs attrs
-      :nodes @nodes-atom
-      :node-states @node-states-atom
-      :conns-by-source @conns-atom
-      :queue empty-queue
-      :tx 0
-      :prev-hash GENESIS-HASH
-      :event-log []
-      :outbox (zipmap (:outs attrs) (repeat []))
-      :capabilities (or (:capabilities opts) {})
-      :cas-store (or (:cas-store opts) (cas/create-cas-store))
-      :mode (or (:mode opts) :deterministic)
-      :hiccup agent-hiccup})))
+     (let [tip (if-let [ct (:chain-tip opts)]
+                 (validate-chain-tip! ct)
+                 {:tx 0 :prev-hash GENESIS-HASH})]
+       {:attrs attrs
+        :nodes @nodes-atom
+        :node-states @node-states-atom
+        :conns-by-source @conns-atom
+        :queue empty-queue
+        :tx (:tx tip)
+        :prev-hash (:prev-hash tip)
+        :event-log-offset (:tx tip)
+        :event-log []
+        :outbox (zipmap (:outs attrs) (repeat []))
+        :capabilities (or (:capabilities opts) {})
+        :cas-store (or (:cas-store opts) (cas/create-cas-store))
+        :mode (or (:mode opts) :deterministic)
+        :hiccup agent-hiccup}))))
+
+(defn with-chain-tip
+  "Sets the starting `{:tx <non-neg-int> :prev-hash <string>}` chain tip on an idle
+   graph instance (must have an empty `:queue`), resetting `:event-log` to `[]` and
+   `:event-log-offset` to `(:tx chain-tip)` so the next turn continues the hash chain."
+  [graph-inst chain-tip]
+  (when (seq (:queue graph-inst))
+    (throw (ex-info "Cannot set chain-tip on graph instance with non-empty queue"
+                    {:queue-size (count (:queue graph-inst))})))
+  (let [{:keys [tx prev-hash]} (validate-chain-tip! chain-tip)]
+    (assoc graph-inst
+           :tx tx
+           :prev-hash prev-hash
+           :event-log-offset tx
+           :event-log [])))
+
+(defn continue-graph
+  "Prepares a graph instance for the next turn while preserving `:node-states`,
+   `:capabilities`, `:cas-store`, `:tx`, and `:prev-hash`. Clears `:queue` and
+   `:outbox`. When `:clear-event-log?` is true (default), resets `:event-log` to `[]`
+   with `:event-log-offset` set to `:tx` so the caller gets just the next turn's
+   continuation segment."
+  ([graph-inst]
+   (continue-graph graph-inst {}))
+  ([graph-inst opts]
+   (let [clear-log? (if (contains? opts :clear-event-log?)
+                      (boolean (:clear-event-log? opts))
+                      true)
+         out-keys (get-in graph-inst [:attrs :outs])]
+     (cond-> (assoc graph-inst
+                    :queue empty-queue
+                    :outbox (zipmap out-keys (repeat [])))
+       clear-log?
+       (assoc :event-log []
+              :event-log-offset (long (or (:tx graph-inst) 0)))))))
 
 ;; -----------------------------------------------------------------------------
 ;; 5. Execution Engine
@@ -402,7 +481,7 @@
                                     (cond-> ptr
                                       (map? sub-decoder-opts)
                                       (assoc :cas/decoder-opts sub-decoder-opts))))
-                tx-idx (dec (:event/tx env))
+                tx-idx (dec (- (:event/tx env) (long (or (:event-log-offset graph-inst-popped) 0))))
                 parent-log (get graph-inst-popped :event-log)
                 parent-log-updated (if (and has-sub-log? (vector? parent-log) (<= 0 tx-idx) (< tx-idx (count parent-log)))
                                      (update-in parent-log [tx-idx :event/meta]
@@ -504,7 +583,7 @@
                 sub-inst-stepped (-> sub-inst-cleared
                                      (enqueue-input dst-port payload)
                                      (run-graph! {:mode (:mode graph-inst)}))
-                tx-idx (dec (:event/tx env))
+                tx-idx (dec (- (:event/tx env) (long (or (:event-log-offset graph-inst-popped) 0))))
                 parent-log (get graph-inst-popped :event-log)
                 parent-log-updated (if (and (vector? parent-log) (<= 0 tx-idx) (< tx-idx (count parent-log)))
                                      (assoc-in parent-log [tx-idx :event/meta :sub-event-log] (:event-log sub-inst-stepped))
@@ -562,104 +641,108 @@
   ([agent-hiccup event-log]
    (replay-graph agent-hiccup event-log {}))
   ([agent-hiccup event-log opts]
-   (verify-event-log-chain event-log)
-   (let [base-inst (compile-graph agent-hiccup {:capabilities {}
-                                                :cas-store (:cas-store opts)})
-         initial-inst (if-let [init-states (:initial-node-states opts)]
-                        (update base-inst :node-states merge init-states)
-                        base-inst)]
-     (loop [envs event-log
-            inst initial-inst]
-       (if (empty? envs)
-         (assoc inst
-                :event-log event-log
-                :tx (count event-log)
-                :prev-hash (if (seq event-log) (:event/hash (last event-log)) GENESIS-HASH))
-         (let [env (first envs)
-               [dst-node dst-port] (:event/target env)
-               payload (:event/payload env)]
-           (cond
-             (= dst-node :agent/out)
-             (recur (rest envs)
-                    (update-in inst [:outbox dst-port] conj payload))
-
-             (= (namespace dst-node) "cap")
-             (let [sub-event-log (get-in env [:event/meta :sub-event-log])
-                   raw-sub-hiccup (get-in env [:event/meta :sub-hiccup])
-                   resolved-sub-hiccup (cond
-                                         (and (vector? raw-sub-hiccup) (= :agent (first raw-sub-hiccup)))
-                                         raw-sub-hiccup
-
-                                         (cas/cas-ptr? raw-sub-hiccup)
-                                         (or (cas/resolve-ptr (:cas-store inst) raw-sub-hiccup)
-                                             (when-let [d-opts (:cas/decoder-opts raw-sub-hiccup)]
-                                               (when-let [builder (get @sub-hiccup-builders :autoregressive-decoder)]
-                                                 (builder d-opts))))
-
-                                         :else nil)
-                   inst-with-sub (if (seq sub-event-log)
-                                   (do
-                                     (when (nil? resolved-sub-hiccup)
-                                       (throw (ex-info "Cannot replay :sub-event-log without :sub-hiccup in :event/meta"
-                                                       {:tx (:event/tx env)
-                                                        :target (:event/target env)
-                                                        :meta (:event/meta env)})))
-                                     (let [sub-replayed (replay-graph resolved-sub-hiccup
-                                                                      sub-event-log
-                                                                      {:cas-store (:cas-store inst)})]
-                                       (update inst :sub-replays (fnil conj []) sub-replayed)))
-                                   inst)]
-               (recur (rest envs) inst-with-sub))
-
-             (let [node (get-in inst [:nodes dst-node])]
-               (= (:type node) :mealy))
-             (let [node (get-in inst [:nodes dst-node])
-                   curr-st (get-in inst [:node-states dst-node])
-                   resolved-payload (cas/resolve-payload (:cas-store inst) payload)
-                   [next-st _] ((:step node) curr-st dst-port resolved-payload)]
+   (let [start-tip (if-let [ct (:chain-tip opts)]
+                     (validate-chain-tip! ct)
+                     {:tx 0 :prev-hash GENESIS-HASH})]
+     (verify-event-log-chain event-log start-tip)
+     (let [base-inst (compile-graph agent-hiccup {:capabilities {}
+                                                  :cas-store (:cas-store opts)
+                                                  :chain-tip start-tip})
+           initial-inst (if-let [init-states (:initial-node-states opts)]
+                          (update base-inst :node-states merge init-states)
+                          base-inst)]
+       (loop [envs event-log
+              inst initial-inst]
+         (if (empty? envs)
+           (assoc inst
+                  :event-log event-log
+                  :tx (+ (:tx start-tip) (count event-log))
+                  :prev-hash (if (seq event-log) (:event/hash (last event-log)) (:prev-hash start-tip)))
+           (let [env (first envs)
+                 [dst-node dst-port] (:event/target env)
+                 payload (:event/payload env)]
+             (cond
+               (= dst-node :agent/out)
                (recur (rest envs)
-                      (assoc-in inst [:node-states dst-node] next-st)))
+                      (update-in inst [:outbox dst-port] conj payload))
 
-             (let [node (get-in inst [:nodes dst-node])]
-               (= (:type node) :verify))
-             (let [node (get-in inst [:nodes dst-node])
-                   has-st? (contains? node :init-state)
-                   curr-st (when has-st? (get-in inst [:node-states dst-node]))
-                   resolved-payload (cas/resolve-payload (:cas-store inst) payload)
-                   raw-res (if has-st?
-                             ((:pred node) curr-st dst-port resolved-payload)
-                             ((:pred node) resolved-payload))
-                   [next-st _] (if (and has-st? (vector? raw-res) (== (count raw-res) 2) (map? (first raw-res)))
-                                 raw-res
-                                 [curr-st raw-res])]
-               (recur (rest envs)
-                      (if has-st?
-                        (assoc-in inst [:node-states dst-node] next-st)
-                        inst)))
+               (= (namespace dst-node) "cap")
+               (let [sub-event-log (get-in env [:event/meta :sub-event-log])
+                     raw-sub-hiccup (get-in env [:event/meta :sub-hiccup])
+                     resolved-sub-hiccup (cond
+                                           (and (vector? raw-sub-hiccup) (= :agent (first raw-sub-hiccup)))
+                                           raw-sub-hiccup
 
-             (let [node (get-in inst [:nodes dst-node])]
-               (= (:type node) :agent))
-             (let [node (get-in inst [:nodes dst-node])
-                   sub-event-log (get-in env [:event/meta :sub-event-log])
-                   prior-sub-inst (get-in inst [:node-states dst-node])
-                   sub-inst-stepped (if (seq sub-event-log)
-                                      (replay-graph (:hiccup node)
-                                                    sub-event-log
-                                                    {:cas-store (:cas-store inst)
-                                                     :initial-node-states (:node-states prior-sub-inst)})
-                                      (let [sub-inst-cleared (assoc prior-sub-inst
-                                                                    :outbox (zipmap (get-in prior-sub-inst [:attrs :outs]) (repeat []))
-                                                                    :queue empty-queue
-                                                                    :tx 0
-                                                                    :prev-hash GENESIS-HASH
-                                                                    :event-log [])]
-                                        (-> sub-inst-cleared
-                                            (enqueue-input dst-port payload)
-                                            (run-graph! {:capabilities {}}))))
-                   inst-with-sub (cond-> (assoc-in inst [:node-states dst-node] sub-inst-stepped)
-                                   (seq sub-event-log)
-                                   (update :sub-replays (fnil conj []) sub-inst-stepped))]
-               (recur (rest envs) inst-with-sub))
+                                           (cas/cas-ptr? raw-sub-hiccup)
+                                           (or (cas/resolve-ptr (:cas-store inst) raw-sub-hiccup)
+                                               (when-let [d-opts (:cas/decoder-opts raw-sub-hiccup)]
+                                                 (when-let [builder (get @sub-hiccup-builders :autoregressive-decoder)]
+                                                   (builder d-opts))))
 
-             :else
-             (recur (rest envs) inst))))))))
+                                           :else nil)
+                     inst-with-sub (if (seq sub-event-log)
+                                     (do
+                                       (when (nil? resolved-sub-hiccup)
+                                         (throw (ex-info "Cannot replay :sub-event-log without :sub-hiccup in :event/meta"
+                                                         {:tx (:event/tx env)
+                                                          :target (:event/target env)
+                                                          :meta (:event/meta env)})))
+                                       (let [sub-replayed (replay-graph resolved-sub-hiccup
+                                                                        sub-event-log
+                                                                        {:cas-store (:cas-store inst)})]
+                                         (update inst :sub-replays (fnil conj []) sub-replayed)))
+                                     inst)]
+                 (recur (rest envs) inst-with-sub))
+
+               (let [node (get-in inst [:nodes dst-node])]
+                 (= (:type node) :mealy))
+               (let [node (get-in inst [:nodes dst-node])
+                     curr-st (get-in inst [:node-states dst-node])
+                     resolved-payload (cas/resolve-payload (:cas-store inst) payload)
+                     [next-st _] ((:step node) curr-st dst-port resolved-payload)]
+                 (recur (rest envs)
+                        (assoc-in inst [:node-states dst-node] next-st)))
+
+               (let [node (get-in inst [:nodes dst-node])]
+                 (= (:type node) :verify))
+               (let [node (get-in inst [:nodes dst-node])
+                     has-st? (contains? node :init-state)
+                     curr-st (when has-st? (get-in inst [:node-states dst-node]))
+                     resolved-payload (cas/resolve-payload (:cas-store inst) payload)
+                     raw-res (if has-st?
+                               ((:pred node) curr-st dst-port resolved-payload)
+                               ((:pred node) resolved-payload))
+                     [next-st _] (if (and has-st? (vector? raw-res) (== (count raw-res) 2) (map? (first raw-res)))
+                                   raw-res
+                                   [curr-st raw-res])]
+                 (recur (rest envs)
+                        (if has-st?
+                          (assoc-in inst [:node-states dst-node] next-st)
+                          inst)))
+
+               (let [node (get-in inst [:nodes dst-node])]
+                 (= (:type node) :agent))
+               (let [node (get-in inst [:nodes dst-node])
+                     sub-event-log (get-in env [:event/meta :sub-event-log])
+                     prior-sub-inst (get-in inst [:node-states dst-node])
+                     sub-inst-stepped (if (seq sub-event-log)
+                                        (replay-graph (:hiccup node)
+                                                      sub-event-log
+                                                      {:cas-store (:cas-store inst)
+                                                       :initial-node-states (:node-states prior-sub-inst)})
+                                        (let [sub-inst-cleared (assoc prior-sub-inst
+                                                                      :outbox (zipmap (get-in prior-sub-inst [:attrs :outs]) (repeat []))
+                                                                      :queue empty-queue
+                                                                      :tx 0
+                                                                      :prev-hash GENESIS-HASH
+                                                                      :event-log [])]
+                                          (-> sub-inst-cleared
+                                              (enqueue-input dst-port payload)
+                                              (run-graph! {:capabilities {}}))))
+                     inst-with-sub (cond-> (assoc-in inst [:node-states dst-node] sub-inst-stepped)
+                                     (seq sub-event-log)
+                                     (update :sub-replays (fnil conj []) sub-inst-stepped))]
+                 (recur (rest envs) inst-with-sub))
+
+               :else
+               (recur (rest envs) inst)))))))))
