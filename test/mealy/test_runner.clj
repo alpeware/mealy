@@ -6,6 +6,7 @@
             [mealy.cell.core-test]
             [mealy.cell.mitosis-test]
             [mealy.cell.reducer-test]
+            [mealy.event.source-test]
             [mealy.graph.continuation-test]
             [mealy.graph.runtime-test]
             [mealy.intelligence.adapters.agy-test]
