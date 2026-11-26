@@ -4,7 +4,9 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [mealy.agent.graph :as agent-graph]
             [mealy.graph.binder :as binder]
+            [mealy.graph.capability :as cap]
             [mealy.graph.runtime :as runtime]
             [mealy.intelligence.port :as port]))
 
@@ -76,7 +78,22 @@
       (binder/stop-device! dev-inst)
       (is (= :start (ffirst @events)))
       (is (= [:generate "hello"] (second @events)))
-      (is (= [:stop] (last @events)))))
+      (is (= [:stop] (last @events)))
+      ;; Axiom Flag 3: invoking a stopped :intelligence/port must fail loudly (no fallback to cap-attrs)
+      (let [stopped-cap (get-in dev-inst [:caps :llm-port :instance])]
+        (is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs js/Error)
+                              #"stopped"
+                              (cap/invoke-cap! stopped-cap :generate {:prompt "after-stop"} nil))))))
+
+  (testing "Axiom Flag 1: execute-agent-session destructures (:prompt req) string before passing to session gen-fn"
+    (let [seen-prompts (atom [])
+          gen-fn (fn [prompt]
+                   (swap! seen-prompts conj prompt)
+                   "Final answer: ok")
+          res (agent-graph/execute-agent-session gen-fn "hello world" {:quiet true :nudge-on-blind-solution? false} nil)]
+      (is (seq @seen-prompts))
+      (is (every? string? @seen-prompts))
+      (is (= "Final answer: ok" (:final-answer (meta res))))))
 
   (testing "invoke-port! uses canonical 1-arity (fn [req] ...) and fails loudly on wrong arity or bad response"
     (let [ok-fn (fn [req] {:text (str "ok:" (:prompt req))})]

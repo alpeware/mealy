@@ -244,13 +244,18 @@
   [cap-attrs device-ctx]
   (let [id (:id cap-attrs)
         state (atom {:device-ctx device-ctx
+                     :stopped? false
                      :port (or (:port cap-attrs) (:generate-fn cap-attrs))})
         start-fn (fn [this]
                    (when-let [p (or (:port @(:state this)) (:port cap-attrs) (:generate-fn cap-attrs))]
                      (let [started (intel-port/start-port! p cap-attrs)]
-                       (swap! (:state this) assoc :port started)))
+                       (swap! (:state this) assoc :port started :stopped? false)))
                    this)
         invoke-fn (fn [this _in-port payload _cas-store]
+                    (when (:stopped? @(:state this))
+                      (throw (ex-info "Intelligence port has been stopped and cannot be invoked"
+                                      {:error :intelligence-port-stopped
+                                       :id id})))
                     (let [p (or (when (map? payload) (:port payload))
                                 (:port @(:state this))
                                 (:port cap-attrs)
@@ -264,7 +269,7 @@
         stop-fn (fn [this]
                   (when-let [p (:port @(:state this))]
                     (intel-port/stop-port! p))
-                  (swap! (:state this) dissoc :port)
+                  (swap! (:state this) #(-> % (dissoc :port) (assoc :stopped? true)))
                   nil)]
     (make-capability-instance
      {:id id

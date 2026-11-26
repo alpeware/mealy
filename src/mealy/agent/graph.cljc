@@ -609,7 +609,9 @@
                                    :eval-fn eval-wrapper
                                    :tool-eval-fn eval-wrapper)
                       custom-gen?
-                      (assoc :generate-fn (fn [prompt] (gen-fn session prompt)))
+                      (assoc :generate-fn (fn [req]
+                                            (let [prompt (if (map? req) (:prompt req) req)]
+                                              (gen-fn session prompt))))
 
                       (not custom-gen?)
                       (assoc :generate-fn nil
