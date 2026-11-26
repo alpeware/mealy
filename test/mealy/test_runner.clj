@@ -9,6 +9,7 @@
             [mealy.event.source-test]
             [mealy.graph.continuation-test]
             [mealy.graph.runtime-test]
+            [mealy.intelligence.adapters.agy-remote-test]
             [mealy.intelligence.adapters.agy-test]
             [mealy.intelligence.adapters.gemini-test]
             [mealy.intelligence.adapters.hatch-test]
@@ -27,6 +28,7 @@
             [mealy.runtime.protocols-test]
             [mealy.sandbox-test]
             [mealy.sociocracy-integration-test]
+            [mealy.step-test]
             [mealy.subscription.core-test]))
 
 (defn -main
