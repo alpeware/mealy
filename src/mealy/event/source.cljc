@@ -38,14 +38,19 @@
     :mention-tokens (mapv #(str/lower-case (str %)) (or (:mention-tokens opts) []))
     :max-per-window (long (or (:max-per-window opts) 10))
     :window-ms (long (or (:window-ms opts) 300000))
+    :max-dm-per-peer-window (when (some? (:max-dm-per-peer-window opts))
+                              (long (:max-dm-per-peer-window opts)))
+    :dm-window-ms (long (or (:dm-window-ms opts) (:window-ms opts) 300000))
     :max-seen-ids (long (or (:max-seen-ids opts) 10000))
     :seen-ids #{}
     :seen-order []
     :reply-timestamps []
+    :dm-peer-timestamps {}
     :diagnostics {:accepted 0
                   :self-filtered 0
                   :duplicate-dropped 0
                   :ping-pong-filtered 0
+                  :dm-loop-guarded 0
                   :rate-limited 0}}))
 
 (defn- event-id-of
@@ -127,9 +132,26 @@
       [(assoc state :reply-timestamps (conj active now))
        {:action :pass}])))
 
+(defn dm-loop-guard-filter
+  "Pure guard (RCA F3): when `:max-dm-per-peer-window` is configured, bounds
+   accepted `:dm` events per peer within `:dm-window-ms` and emits a counted
+   `:dm-loop-guarded` `:diagnose` effect when exceeded."
+  [state event now-ms]
+  (let [limit (:max-dm-per-peer-window state)]
+    (if (and (= :dm (:kind event)) (some? limit))
+      (let [peer (or (:from event) :unknown)
+            now (long now-ms)
+            cutoff (- now (long (or (:dm-window-ms state) (:window-ms state) 300000)))
+            active (filterv #(> (long %) cutoff) (get-in state [:dm-peer-timestamps peer] []))]
+        (if (>= (count active) (long limit))
+          (make-drop (assoc-in state [:dm-peer-timestamps peer] active) :dm-loop-guarded event)
+          [(assoc-in state [:dm-peer-timestamps peer] (conj active now))
+           {:action :pass}]))
+      [state {:action :pass}])))
+
 (def default-middleware-chain
-  "Canonical ordered middleware chain: self-filter -> dedup -> anti-ping-pong -> rate-limit."
-  [self-filter dedup-filter anti-ping-pong-filter rate-limit-filter])
+  "Canonical ordered middleware chain: self-filter -> dedup -> anti-ping-pong -> dm-loop-guard -> rate-limit."
+  [self-filter dedup-filter anti-ping-pong-filter dm-loop-guard-filter rate-limit-filter])
 
 (defn apply-middleware
   "Runs `middleware-chain` (defaults to `default-middleware-chain`) over `event` at `now-ms`.

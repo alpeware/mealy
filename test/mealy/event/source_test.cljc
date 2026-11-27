@@ -99,3 +99,27 @@
       (is (= :drop (:action v2)))
       (is (= :rate-limited (:reason v2)))
       (is (= :accept (:action v3))))))
+
+(defspec ^{:doc "RCA F3 generative invariant: DM loop guard caps consecutive DMs per peer within window and emits counted :dm-loop-guarded diagnostics."}
+  prop-dm-loop-guard-caps-consecutive-dms
+  40
+  (prop/for-all [limit (gen/choose 1 4)
+                 extra (gen/choose 1 4)]
+                (let [st0 (src/init-middleware-state {:self-id "me"
+                                                      :max-per-window 100
+                                                      :max-dm-per-peer-window limit
+                                                      :dm-window-ms 60000})
+                      total (+ limit extra)
+                      {:keys [state verdicts]}
+                      (reduce (fn [{:keys [state verdicts]} idx]
+                                (let [ev {:id (str "dm-" idx) :from "peer-a" :kind :dm :text (str "hi " idx)}
+                                      [st' v] (src/apply-middleware state ev (+ 1000 (* idx 1000)))]
+                                  {:state st' :verdicts (conj verdicts v)}))
+                              {:state st0 :verdicts []}
+                              (range total))
+                      accepted (count (filter #(= :accept (:action %)) verdicts))
+                      loop-dropped (filter #(= :dm-loop-guarded (:reason %)) verdicts)]
+                  (and (= limit accepted)
+                       (= extra (count loop-dropped))
+                       (= extra (get-in state [:diagnostics :dm-loop-guarded]))
+                       (every? #(= :diagnose (get-in % [:diagnose :effect])) loop-dropped)))))

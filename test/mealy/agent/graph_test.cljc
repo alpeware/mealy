@@ -151,6 +151,10 @@
            (bitecho/build-cli-args :broadcast {:subnet-id "agents" :message "hello" :min-balance 2000})))
     (is (= ["send" "--peer" "alice" "--message" "hi" "--subnet-id" "agents" "--min-balance" "1500"]
            (bitecho/build-cli-args :send {:peer "alice" :message "hi" :subnet-id "agents" :min-balance 1500})))
+    (is (= ["send" "--peer" "alice" "--message" "hi" "--session-id" "sess-42" "--subnet-id" "agents" "--min-balance" "1500"]
+           (bitecho/build-cli-args :send {:peer "alice" :message "hi" :session-id "sess-42" :subnet-id "agents" :min-balance 1500})))
+    (is (= "sess-42"
+           (get (bitecho/build-command-map :send {:peer "alice" :message "hi" :session-id "sess-42"}) "session_id")))
 
     ;; 2. Verify graph integration with :net/bitecho capability & budget floor guard
     (let [sent-lines (atom [])

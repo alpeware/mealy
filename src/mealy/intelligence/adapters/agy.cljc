@@ -176,18 +176,24 @@
   (let [e (or (:event ev) (get ev "event"))]
     (or (= e "result") (= e :result))))
 
-(defn- extract-tokens
+(defn- extract-usage-fields
   [usage-or-map]
   (if (map? usage-or-map)
-    (let [n (or (:total_tokens usage-or-map) (get usage-or-map "total_tokens")
-                (:totalTokens usage-or-map) (get usage-or-map "totalTokens")
-                (:tokens usage-or-map) (get usage-or-map "tokens")
-                (let [in-t (or (:input_tokens usage-or-map) (get usage-or-map "input_tokens") 0)
-                      out-t (or (:output_tokens usage-or-map) (get usage-or-map "output_tokens") 0)]
-                  (when (or (pos? (long in-t)) (pos? (long out-t)))
-                    (+ (long in-t) (long out-t)))))]
-      (if (number? n) (long n) 0))
-    0))
+    (let [in-raw (or (:input_tokens usage-or-map) (get usage-or-map "input_tokens")
+                     (:prompt_tokens usage-or-map) (get usage-or-map "prompt_tokens"))
+          out-raw (or (:output_tokens usage-or-map) (get usage-or-map "output_tokens")
+                      (:completion_tokens usage-or-map) (get usage-or-map "completion_tokens"))
+          in-toks (when (number? in-raw) (long in-raw))
+          out-toks (when (number? out-raw) (long out-raw))
+          total-raw (or (:total_tokens usage-or-map) (get usage-or-map "total_tokens")
+                        (:totalTokens usage-or-map) (get usage-or-map "totalTokens")
+                        (:tokens usage-or-map) (get usage-or-map "tokens")
+                        (when (or (some? in-toks) (some? out-toks))
+                          (+ (long (or in-toks 0)) (long (or out-toks 0)))))]
+      {:tokens (if (number? total-raw) (long total-raw) 0)
+       :input-tokens in-toks
+       :output-tokens out-toks})
+    {:tokens 0 :input-tokens nil :output-tokens nil}))
 
 (defn- rate-limited-reason?
   [status error-code reason]
@@ -254,11 +260,14 @@
                       usage (or (:usage res-inner) (get res-inner "usage")
                                 (:usage result-frame) (get result-frame "usage")
                                 last-usage
-                                result-frame)]
-                  {:response (str/trim (str (or raw-text "")))
-                   :tokens (extract-tokens usage)
-                   :tool-calls tools
-                   :subagents subagents}))))
+                                result-frame)
+                      {:keys [tokens input-tokens output-tokens]} (extract-usage-fields usage)]
+                  (cond-> {:response (str/trim (str (or raw-text "")))
+                           :tokens tokens
+                           :tool-calls tools
+                           :subagents subagents}
+                    (some? input-tokens) (assoc :input-tokens input-tokens)
+                    (some? output-tokens) (assoc :output-tokens output-tokens))))))
           (let [ev (first evs)
                 next-tools (if (tool-step? ev) (inc tools) tools)
                 next-subs (if (subagent-step? ev) (inc subagents) subagents)

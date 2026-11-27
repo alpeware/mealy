@@ -103,10 +103,12 @@
        "send"
        (let [peer (or (:peer p) (:to p) (get p "peer"))
              msg (or (:message p) (:msg p) (get p "message") (when (string? payload) payload))
+             sid (or (:session-id p) (:session_id p) (get p "session_id"))
              amt (or (:amount p) (get p "amount") (:burn p) (get p "burn") (:cost p) (get p "cost"))]
          (cond-> {"cmd" "send"
                   "peer" (str (or peer ""))
                   "message" (str (or msg ""))}
+           (and sid (not (str/blank? (str sid)))) (assoc "session_id" (str sid))
            subnet-id (assoc "subnet_id" (str subnet-id))
            (some? min-bal) (assoc "min_balance" (long min-bal))
            (some? amt) (assoc "amount" (long amt) "burn" (long amt))))
@@ -177,6 +179,7 @@
 
        "send"
        (cond-> ["send" "--peer" (get m "peer") "--message" (get m "message")]
+         (get m "session_id") (into ["--session-id" (get m "session_id")])
          (get m "subnet_id") (into ["--subnet-id" (get m "subnet_id")])
          (contains? m "min_balance") (into ["--min-balance" (str (get m "min_balance"))]))
 

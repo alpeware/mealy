@@ -9,6 +9,7 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [mealy.agent.core :as agent-core]
             [mealy.intelligence.adapters.agy :as agy]
             [mealy.intelligence.llm :as llm]))
 
@@ -82,6 +83,31 @@
                        (= (:subagents folded) subagent-count)
                        (= folded parsed)))))
 
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec fold-stream-events-separates-input-and-output-tokens
+  50
+  (prop/for-all [in-toks (gen/choose 1 20000)
+                 out-toks (gen/choose 1 8000)
+                 reply-text (gen/not-empty gen/string-alphanumeric)]
+                (let [result-ev {:event "result"
+                                 :result {:status "SUCCESS"
+                                          :response reply-text
+                                          :usage {:input_tokens in-toks
+                                                  :output_tokens out-toks
+                                                  :total_tokens (+ in-toks out-toks)}}}
+                      folded (agy/fold-stream-events [result-ev])
+                      cum-only (agy/fold-stream-events
+                                [{:event "result"
+                                  :result {:status "SUCCESS"
+                                           :response reply-text
+                                           :usage {:total_tokens 9999}}}])]
+                  (and (= in-toks (:input-tokens folded))
+                       (= out-toks (:output-tokens folded))
+                       (= (+ in-toks out-toks) (:tokens folded))
+                       (nil? (:input-tokens cum-only))
+                       (nil? (:output-tokens cum-only))
+                       (= 9999 (:tokens cum-only))))))
+
 (deftest parse-response-and-error-paths-test
   (testing "Successful NDJSON string stream parsing"
     (let [ndjson (str "{\"event\":\"init\",\"conversation_id\":\"c1\"}\n"
@@ -143,3 +169,12 @@
       (is (= "/tmp" (get-in action [:req :working-dir])))
       (is (= "user" (get-in action [:req :frame "event"])))
       (is (= "user: hello agy" (get-in action [:req :frame "message" "content"]))))))
+
+(deftest telemetry-nil-tokens-no-npe-test
+  (testing "Axiom Flag 1: print-and-save-telemetry! handles nil :prompt-tokens/:new-tokens without NPE"
+    (let [turns (atom [{:model-ms 100.0 :tool-ms 0.0 :prompt-tokens 50 :new-tokens 12 :token-accounting :real}
+                       {:model-ms 80.0 :tool-ms nil :prompt-tokens nil :new-tokens nil :token-accounting :unavailable}])
+          summary (agent-core/print-and-save-telemetry! turns 0 true nil)]
+      (is (= 2 (:total-turns summary)))
+      (is (= 50 (:total-prompt-tokens summary)))
+      (is (= 12 (:total-new-tokens summary))))))

@@ -714,10 +714,10 @@ Syntax rules: use square brackets for bindings and parameters: [x], [k v], vecto
   [turn-telemetry loop-start-t quiet? profile-out]
   (let [telemetry-vec @turn-telemetry
         total-loop-ms (/ (- (nano-time) loop-start-t) 1e6)
-        total-model-ms (reduce + 0.0 (map :model-ms telemetry-vec))
-        total-tool-ms (reduce + 0.0 (map :tool-ms telemetry-vec))
-        total-prompt-tokens (reduce + 0 (map :prompt-tokens telemetry-vec))
-        total-new-tokens (reduce + 0 (map :new-tokens telemetry-vec))
+        total-model-ms (reduce + 0.0 (map #(double (or (:model-ms %) 0.0)) telemetry-vec))
+        total-tool-ms (reduce + 0.0 (map #(double (or (:tool-ms %) 0.0)) telemetry-vec))
+        total-prompt-tokens (reduce + 0 (map #(long (or (:prompt-tokens %) 0)) telemetry-vec))
+        total-new-tokens (reduce + 0 (map #(long (or (:new-tokens %) 0)) telemetry-vec))
         avg-tok-per-sec (if (pos? total-model-ms)
                           (/ (* total-new-tokens 1000.0) total-model-ms)
                           0.0)

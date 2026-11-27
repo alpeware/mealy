@@ -410,12 +410,18 @@
                                                                               :timeout-ms (or (:timeout-ms (:attrs this)) agy/default-timeout-ms)})
                                                raw-turn (agy-proc/send-agy-turn! req)
                                                parsed (agy/parse-response {:status 200 :body raw-turn})
-                                               out-text (str (or (:response parsed) ""))]
-                                           {:text out-text
-                                            :model eff-model
-                                            :prompt-tokens (max 1 (quot (count prompt) 4))
-                                            :new-tokens (max 1 (long (or (:tokens parsed) (quot (count out-text) 4))))
-                                            :tool-calls (long (or (:tool-calls parsed) 0))})
+                                               out-text (str (or (:response parsed) ""))
+                                               in-toks (:input-tokens parsed)
+                                               out-toks (:output-tokens parsed)
+                                               real-split? (and (number? in-toks) (number? out-toks))]
+                                           (cond-> {:text out-text
+                                                    :model eff-model
+                                                    :prompt-tokens (when real-split? (long in-toks))
+                                                    :new-tokens (when real-split? (long out-toks))
+                                                    :token-accounting (if real-split? :real :unavailable)
+                                                    :tool-calls (long (or (:tool-calls parsed) 0))}
+                                             (number? (:tokens parsed))
+                                             (assoc :cumulative-tokens (long (:tokens parsed)))))
                                          :cljs
                                          {:text prompt
                                           :model eff-model
