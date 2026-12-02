@@ -6,7 +6,8 @@
         com.taoensso/nippy {:mvn/version "3.6.0"}
         hato/hato {:mvn/version "1.0.0"}
         cheshire/cheshire {:mvn/version "5.13.0"}}
- :aliases {:test {:extra-paths ["test"]
+ :aliases {:local {:override-deps {alpeware/clj-einsum {:local/root "../clj-einsum"}}}
+           :test {:extra-paths ["test"]
                   :extra-deps {org.clojure/test.check {:mvn/version "1.1.1"}}
                   :main-opts ["-m" "mealy.test-runner"]}
            :test-cljs {:extra-paths ["test"]
@@ -25,7 +26,8 @@
                               cljsjs/react-dom {:mvn/version "18.3.1-1"}
                               cljs-ajax/cljs-ajax {:mvn/version "0.8.4"}}}
            :webgpu-poc {:extra-paths ["dev" "dev/resources" "test"]
-                        :extra-deps {alpeware/clj-einsum {:local/root "../clj-einsum"}
+                        :extra-deps {alpeware/clj-einsum {:git/url "https://bitecho.org/git/clj-einsum.git"
+                                                          :git/sha "ade3aacc7b0edcc7846015fda0086f583775c909"}
                                      http-kit/http-kit {:mvn/version "2.8.0"}
                                      ring/ring-core {:mvn/version "1.12.1"}
                                      org.clojure/clojurescript {:mvn/version "1.11.132"}}
