@@ -4,19 +4,20 @@
   (:require [clojure.string :as str]))
 
 (def supported-agy-models
-  "Set of valid model identifiers supported by `agy --mode headless -m <model>`."
-  #{"gemini-4-carbon-medium"
+  "Single canonical set of valid model identifiers supported by `agy --model <model>`
+   (MEALY-BIP-002 Gate 5: includes all 3 `gemini-4-neon-*` tiers, excludes retired `argon`)."
+  #{"gemini-4-neon-low"
+    "gemini-4-neon-medium"
+    "gemini-4-neon-high"
+    "gemini-4-neon-xhigh"
+    "gemini-4-carbon-medium"
     "gemini-4-carbon-high"
     "gemini-4-carbon-low"
-    "gemini-4-argon-medium"
-    "gemini-4-argon-high"
-    "gemini-4-argon-low"
     "gemini-4-hydrogen-high"
     "gemini-4-hydrogen-xhigh"
     "gemini-4-hydrogen-medium"
     "gemini-4-hydrogen-low"
     "gemini-pro-orchestrator"
-    "gemini-pro-orchestrator-argon"
     "gemini-3.8-flash-high"
     "gemini-3.8-flash-medium"
     "gemini-3.8-flash-low"
@@ -140,7 +141,7 @@
   [exp-ctx node-ctx inner-cmd-vec]
   (let [mode (or (:mode exp-ctx) :review)
         user-home (or (:user-home exp-ctx) "/home/simonpure")
-        repo-ssh (or (:repo-ssh exp-ctx) (str user-home "/src/alpeware/bitecho/.ssh"))
+        repo-ssh (:repo-ssh exp-ctx)
         nodes-root (:nodes-root-dir exp-ctx)
         host-repo-dirs (or (:host-repo-dirs exp-ctx) [])
         node-dir (:node-dir node-ctx)
@@ -153,6 +154,7 @@
         nsswitch-conf (:nsswitch-conf-path node-ctx)
         hosts-path (:hosts-path node-ctx)
         copy-dir (:disposable-copy-dir node-ctx)
+        gemini-root (str user-home "/.gemini")
         base-args (cond-> ["bwrap"
                            "--ro-bind" "/" "/"
                            "--dev" "/dev"
@@ -165,18 +167,25 @@
                            "--tmpfs" "/run"
                            "--dir" "/run/systemd/resolve"
                            "--tmpfs" (str user-home "/.cache")
-                           "--tmpfs" (str user-home "/.ssh")
-                           "--tmpfs" repo-ssh]
+                           "--tmpfs" (str user-home "/.ssh")]
+                    repo-ssh (into ["--tmpfs" repo-ssh])
                     nodes-root (into ["--tmpfs" nodes-root])
                     node-dir (into ["--bind" node-dir node-dir])
-                    gemini-dir (into ["--bind" gemini-dir (str user-home "/.gemini/antigravity-cli")]))
+                    ;; MEALY-BIP-002 M1 (after --ro-bind / /):
+                    ;; Bind ~/.gemini RW so atomic rename(tmp, jetski-standalone-oauth-token) and
+                    ;; sibling .lock files work natively with zero EBUSY; mask IDE/browser profiles;
+                    ;; then overlay per-twin gemini-dir onto ~/.gemini/antigravity-cli for isolation.
+                    gemini-dir (into ["--bind" gemini-root gemini-root
+                                      "--tmpfs" (str gemini-root "/antigravity")
+                                      "--tmpfs" (str gemini-root "/antigravity-browser-profile")
+                                      "--bind" gemini-dir (str gemini-root "/antigravity-cli")]))
         mode-args (if (= :implement mode)
                     (vec (concat (mapcat (fn [d] ["--tmpfs" d]) host-repo-dirs)
                                  (when copy-dir
                                    ["--bind" copy-dir copy-dir])))
                     [])
-        oauth-args (if oauth-path
-                     ["--ro-bind" oauth-path oauth-path]
+        oauth-args (if (and oauth-path (not (str/starts-with? (str oauth-path) (str gemini-root "/"))))
+                     ["--bind" oauth-path oauth-path]
                      [])
         etc-args (cond-> []
                    resolv-conf (into ["--ro-bind" resolv-conf "/etc/resolv.conf"])

@@ -17,6 +17,7 @@
    This namespace is 100% pure (Sans-IO `.cljc`). Process spawning, stdin/stdout
    streaming, and session lifecycle live in `mealy.runtime.jvm.process`."
   (:require [clojure.string :as str]
+            [mealy.sandbox.policy :as policy]
             #?(:clj [cheshire.core :as json])))
 
 (defn- encode-json [m]
@@ -28,35 +29,13 @@
      :cljs (js->clj (.parse js/JSON s) :keywordize-keys true)))
 
 (def supported-agy-models
-  "Set of valid model identifiers supported by `agy --model <model>`.
-   Includes all models from `bitecho.experiments.sandbox/supported-agy-models`
-   plus standard CLI aliases."
-  #{"gemini-4-carbon-medium"
-    "gemini-4-carbon-high"
-    "gemini-4-carbon-low"
-    "gemini-4-argon-medium"
-    "gemini-4-argon-high"
-    "gemini-4-argon-low"
-    "gemini-4-hydrogen-high"
-    "gemini-4-hydrogen-xhigh"
-    "gemini-4-hydrogen-medium"
-    "gemini-4-hydrogen-low"
-    "gemini-pro-orchestrator"
-    "gemini-pro-orchestrator-argon"
-    "gemini-3.8-flash-high"
-    "gemini-3.8-flash-medium"
-    "gemini-3.8-flash-low"
-    "claude-opus-5-5-low"
-    "claude-opus-5-5-medium"
-    "claude-opus-5-5-high"
-    "claude-sonnet-5-5-low"
-    "claude-sonnet-5-5-medium"
-    "claude-sonnet-5-5-high"
-    "gpt-oss-120b-medium"})
+  "Canonical set of valid model identifiers supported by `agy --model <model>`,
+   aliased directly from `mealy.sandbox.policy/supported-agy-models` (MEALY-BIP-002 Gate 5)."
+  policy/supported-agy-models)
 
 (def default-model
   "Default headless `agy` model when none is specified in provider config."
-  "gemini-3.8-flash-low")
+  "gemini-4-neon-low")
 
 (def default-timeout-ms
   "Default per-turn deadline in milliseconds (120 seconds)."
@@ -83,27 +62,37 @@
          (map (fn [m] (str (:role m) ": " (:content m))))
          (str/join "\n"))))
 
+(defn- render-latest-delta-message
+  "Renders only the latest non-system message (or string) for Turn 2+ delta-only framing."
+  [messages]
+  (if (string? messages)
+    messages
+    (if-let [last-msg (last (remove #(= (:role %) "system") messages))]
+      (str (:role last-msg) ": " (:content last-msg))
+      "")))
+
 (defn build-request
   "Pure function to build an `:agy-turn` request descriptor map.
    Accepts either `(build-request messages config)` or
    `(build-request model working-dir messages & [opts])`.
-   Validates `:model` against `supported-agy-models` and returns:
-   `{:model <string>
-     :working-dir <string>
-     :prompt <string>
-     :frame {\"event\" \"user\" \"message\" {\"content\" <string>}}
-     :ndjson-line <string>
-     :timeout-ms <long>
-     :system <string, optional>
-     :stream-log-path <string, optional>}`."
+   MEALY-BIP-002 L2: When `(pos? (long (or (:turn-index cfg) 0)))` or `(:initialized? cfg)`
+   is true, omits `:system` and sends strictly `:delta-prompt` or the latest non-system
+   message so long-lived streaming `agy` sessions never re-flatten prior history."
   ([messages-or-prompt config]
    (let [cfg (or config {})
          model (or (:model cfg) (:model-type cfg) default-model)
          working-dir (str (or (:working-dir cfg) (:workspace-dir cfg) "."))
          timeout-ms (long (or (:timeout-ms cfg) default-timeout-ms))
          stream-log-path (:stream-log-path cfg)
-         sys (or (:system cfg) (system-content messages-or-prompt))
-         user-body (render-non-system-messages messages-or-prompt)
+         seat-id (:seat-id cfg)
+         session-key (:session-key cfg)
+         delta-mode? (boolean (or (:initialized? cfg)
+                                  (pos? (long (or (:turn-index cfg) 0)))))
+         sys (when-not delta-mode?
+               (or (:system cfg) (system-content messages-or-prompt)))
+         user-body (if delta-mode?
+                     (str (or (:delta-prompt cfg) (render-latest-delta-message messages-or-prompt)))
+                     (render-non-system-messages messages-or-prompt))
          turn-text (if (and sys (not (str/blank? sys)))
                      (str "system: " sys "\n\n" user-body)
                      user-body)
@@ -117,7 +106,10 @@
               :prompt turn-text
               :frame frame
               :ndjson-line (str (encode-json frame) "\n")
-              :timeout-ms timeout-ms}
+              :timeout-ms timeout-ms
+              :delta-mode? delta-mode?}
+       (some? seat-id) (assoc :seat-id seat-id)
+       (some? session-key) (assoc :session-key session-key)
        (and sys (not (str/blank? sys))) (assoc :system sys)
        stream-log-path (assoc :stream-log-path (str stream-log-path)))))
   ([model working-dir messages]
@@ -261,11 +253,16 @@
                                 (:usage result-frame) (get result-frame "usage")
                                 last-usage
                                 result-frame)
-                      {:keys [tokens input-tokens output-tokens]} (extract-usage-fields usage)]
+                      {:keys [tokens input-tokens output-tokens]} (extract-usage-fields usage)
+                      raw-denied (or (:denied_actions res-inner) (get res-inner "denied_actions")
+                                     (:denied_actions result-frame) (get result-frame "denied_actions"))
+                      denied-actions (if (sequential? raw-denied) (vec raw-denied) [])]
                   (cond-> {:response (str/trim (str (or raw-text "")))
                            :tokens tokens
                            :tool-calls tools
-                           :subagents subagents}
+                           :subagents subagents
+                           :denied-actions denied-actions
+                           :has-denied-actions? (boolean (seq denied-actions))}
                     (some? input-tokens) (assoc :input-tokens input-tokens)
                     (some? output-tokens) (assoc :output-tokens output-tokens))))))
           (let [ev (first evs)

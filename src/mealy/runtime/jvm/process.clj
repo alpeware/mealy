@@ -11,7 +11,8 @@
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [mealy.intelligence.adapters.agy :as agy])
+            [mealy.intelligence.adapters.agy :as agy]
+            [mealy.sandbox.policy :as policy])
   (:import [java.io BufferedReader BufferedWriter File InputStreamReader OutputStreamWriter]
            [java.nio.charset StandardCharsets]
            [java.util.concurrent LinkedBlockingQueue TimeUnit]
@@ -36,10 +37,15 @@
    "--model" (str (or model agy/default-model))
    "--dangerously-skip-permissions"])
 
-(defn- session-key-for
+(defn session-key-for
+  "Computes the 1:1 session key for `req` (MEALY-BIP-002 M2):
+   - Uses explicit `:session-key` if provided (escape hatch preserved).
+   - Otherwise `[(:seat-id req) working-dir model]`, guaranteeing strict 1:1 process
+     isolation per digital twin seat (and `[nil working-dir model]` for generic callers)."
   [req]
   (or (:session-key req)
-      [(str (or (:working-dir req) "."))
+      [(:seat-id req)
+       (str (or (:working-dir req) "."))
        (str (or (:model req) agy/default-model))]))
 
 (defn- destroy-session-map!
@@ -63,7 +69,8 @@
    (waiting up to 1500 ms before `destroyForcibly`)."
   [req-or-key]
   (let [k (if (and (map? req-or-key)
-                   (or (contains? req-or-key :working-dir)
+                   (or (contains? req-or-key :seat-id)
+                       (contains? req-or-key :working-dir)
                        (contains? req-or-key :model)
                        (contains? req-or-key :session-key)))
             (session-key-for req-or-key)
@@ -94,7 +101,10 @@
         (let [model (str (or (:model req) agy/default-model))
               working-dir (io/file (str (or (:working-dir req) ".")))
               _ (.mkdirs working-dir)
-              cmd-vec (mapv str (or (:command req) (build-agy-command model)))
+              inner-cmd (mapv str (or (:command req) (build-agy-command model)))
+              cmd-vec (if (and (:use-bwrap? req) (:exp-ctx req) (:node-ctx req))
+                        (policy/build-bwrap-command (:exp-ctx req) (:node-ctx req) inner-cmd)
+                        inner-cmd)
               pb (ProcessBuilder. ^java.util.List cmd-vec)
               _ (.directory pb working-dir)
               stream-log-file (when-let [p (:stream-log-path req)]

@@ -18,6 +18,7 @@
             [mealy.intelligence.llm-test]
             [mealy.intelligence.port-test]
             [mealy.lab.phase0-scenarios-test]
+            [mealy.mealy-bip002-test]
             [mealy.ooda.prompt-test]
             [mealy.runtime.jvm.bus-test]
             [mealy.runtime.jvm.core-test]

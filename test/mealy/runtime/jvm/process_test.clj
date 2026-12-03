@@ -141,7 +141,7 @@
               dir (temp-dir)
               stream-log (io/file dir "live-agy-stream.jsonl")
               req1 (agy/build-request [{:role "user" :content "Reply with the single word: ok"}]
-                                      {:model "gemini-3.8-flash-low"
+                                      {:model "gemini-4-neon-low"
                                        :working-dir (.getAbsolutePath dir)
                                        :stream-log-path (.getAbsolutePath stream-log)
                                        :timeout-ms 120000})]
