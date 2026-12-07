@@ -31,10 +31,16 @@
 
 (defn- normalize-retry-policy [policy]
   (let [p (if (map? policy) policy {})
-        max-r (long (or (:max-retries p) (:max-retries default-retry-policy)))
+        max-r (if (number? (:max-retries p))
+                (long (:max-retries p))
+                (:max-retries default-retry-policy))
         bounded-r (min max-allowed-retries (max 0 max-r))
-        base-ms (max 0 (long (or (:base-backoff-ms p) (:base-backoff-ms default-retry-policy))))
-        max-ms (max base-ms (long (or (:max-backoff-ms p) (:max-backoff-ms default-retry-policy))))]
+        base-ms (max 0 (if (number? (:base-backoff-ms p))
+                         (long (:base-backoff-ms p))
+                         (:base-backoff-ms default-retry-policy)))
+        max-ms (max base-ms (if (number? (:max-backoff-ms p))
+                              (long (:max-backoff-ms p))
+                              (:max-backoff-ms default-retry-policy)))]
     {:max-retries bounded-r
      :base-backoff-ms base-ms
      :max-backoff-ms max-ms}))
@@ -152,18 +158,20 @@
                     (or (:text part) (:content part))))
     :else nil))
 
+(defn- extract-content-text [content]
+  (cond
+    (string? content) content
+    (sequential? content) (let [parts (keep extract-content-part-text content)]
+                            (when (seq parts)
+                              (apply str parts)))
+    :else nil))
+
 (defn- extract-message-item-text [item]
   (let [itype (:type item)
         role (:role item)]
     (when (or (= itype "message")
               (and (nil? itype) (= role "assistant")))
-      (let [content (:content item)]
-        (cond
-          (string? content) content
-          (sequential? content) (let [parts (keep extract-content-part-text content)]
-                                  (when (seq parts)
-                                    (apply str parts)))
-          :else nil)))))
+      (extract-content-text (:content item)))))
 
 (defn- extract-output-text [parsed-body]
   (let [output (:output parsed-body)
@@ -173,7 +181,7 @@
       (seq msg-texts) (apply str msg-texts)
       (string? (:output_text parsed-body)) (:output_text parsed-body)
       (sequential? (:choices parsed-body))
-      (get-in parsed-body [:choices 0 :message :content])
+      (extract-content-text (get-in parsed-body [:choices 0 :message :content]))
       :else nil)))
 
 (defn- extract-tokens [parsed-body]
@@ -252,8 +260,8 @@
 
 (defn retryable-failure?
   "Returns true when `failure` represents a transient OpenRouter/network condition
-   eligible for bounded retry (408, 429, 5xx, upstream rate-limit, timeout, or transport reset).
-   Deterministic client errors (400, 401, 403, 404, 422) never retry."
+   eligible for bounded retry (408, 429, 5xx, upstream rate-limit, timeout, or transient transport error).
+   Deterministic client/TLS/DNS/URL errors (400, 401, 403, 404, 422, UnknownHost, SSL, PKIX, MalformedURL) never retry."
   [failure]
   (if-not (map? failure)
     false
@@ -269,9 +277,10 @@
         (contains? retryable-statuses nested-code) true
         (true? (:timed-out? failure)) true
         (rate-limited? status parsed-body reason) true
+        (boolean (re-find #"(?i)unknown.?host|unresolved|ssl|tls|pkix|certificate|malformed.?url|illegal.?argument"
+                          reason)) false
         (boolean (re-find #"(?i)timeout|timed out|reset|refused|eof|broken pipe|connect|overloaded|capacity|temporarily|unavailable"
                           reason)) true
-        (and (true? (:error failure)) (nil? status)) true
         :else false))))
 
 (defn- parse-retry-after-ms [headers]

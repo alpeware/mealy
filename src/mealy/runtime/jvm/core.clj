@@ -89,7 +89,7 @@
                               (let [plan (openrouter/plan-retry retry-policy attempt failure-map)]
                                 (if (:retry? plan)
                                   (async/go
-                                    (async/<! (async/timeout (:delay-ms plan)))
+                                    (<! (async/timeout (:delay-ms plan)))
                                     (dispatch-attempt! (:next-attempt plan)))
                                   (deliver-failure! failure-map (:exhausted? plan))))
                               (deliver-failure! failure-map false)))
