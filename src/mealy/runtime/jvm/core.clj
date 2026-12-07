@@ -8,6 +8,7 @@
             [mealy.cell.boot :as boot]
             [mealy.cell.core :as cell]
             [mealy.cell.reducer :as reducer]
+            [mealy.intelligence.adapters.openrouter :as openrouter]
             [mealy.intelligence.llm :as llm]
             [mealy.runtime.jvm.ipc :as ipc]
             [mealy.runtime.jvm.process :as process]
@@ -51,35 +52,68 @@
         (catch Exception _ body))
       body)))
 
+(defn- exception->failure-map
+  "Extracts a pure failure descriptor map from an async HTTP exception."
+  [ex]
+  (let [cause (if (instance? java.util.concurrent.CompletionException ex)
+                (.getCause ex)
+                ex)]
+    (if (instance? clojure.lang.ExceptionInfo cause)
+      (let [resp (ex-data cause)
+            body (maybe-parse-json-body resp)]
+        {:error true
+         :status (:status resp)
+         :headers (:headers resp)
+         :body body})
+      {:error true
+       :reason (.getMessage cause)
+       :timed-out? (or (instance? java.net.SocketTimeoutException cause)
+                       (instance? java.net.http.HttpTimeoutException cause))})))
+
 (.addMethod action/execute :http-request
             (with-meta
               (fn [{:keys [req callback-event]} env]
                 (let [cell-in-chan (or (:cell-in-chan env) (:in-chan env))
+                      retry-policy (:retry-policy req)
+                      clean-req (dissoc req :retry-policy)
                       req-with-defaults (merge {:connection-timeout 30000
                                                 :timeout 120000}
-                                               req
-                                               {:async? true})
-                      future (hc/request req-with-defaults)]
-                  (-> future
-                      (.thenAccept
-                       (reify java.util.function.Consumer
-                         (accept [_ resp]
-                           (let [status (:status resp)
-                                 body (maybe-parse-json-body resp)]
-                             (async/put! cell-in-chan [callback-event {:response {:status status :body body}}])))))
-                      (.exceptionally
-                       (reify java.util.function.Function
-                         (apply [_ ex]
-                           (let [cause (if (instance? java.util.concurrent.CompletionException ex)
-                                         (.getCause ex)
-                                         ex)]
-                             (if (instance? clojure.lang.ExceptionInfo cause)
-                               (let [resp (ex-data cause)
-                                     body (maybe-parse-json-body resp)]
-                                 (async/put! cell-in-chan [callback-event {:error true :status (:status resp) :body body}]))
-                               (async/put! cell-in-chan [callback-event {:error true :reason (.getMessage cause)}])))
-                           nil))))))
-              {:doc "HTTP-request: async HTTP call via hato. Params: :req (hato request map with :url, :method, optional :headers, :body), :callback-event (keyword — the event type to emit with the response). JSON response bodies are automatically parsed into EDN based on content-type headers. Example: {:type :http-request :req {:url \"https://api.example.com/data\" :method :get} :callback-event :api-response}"}))
+                                               clean-req
+                                               {:async? true})]
+                  (letfn [(deliver-failure! [failure-map exhausted?]
+                            (let [payload (cond-> (dissoc failure-map :headers :timed-out?)
+                                            exhausted? (assoc :exhausted? true))]
+                              (async/put! cell-in-chan [callback-event payload])))
+                          (handle-failure! [attempt failure-map]
+                            (if retry-policy
+                              (let [plan (openrouter/plan-retry retry-policy attempt failure-map)]
+                                (if (:retry? plan)
+                                  (async/go
+                                    (async/<! (async/timeout (:delay-ms plan)))
+                                    (dispatch-attempt! (:next-attempt plan)))
+                                  (deliver-failure! failure-map (:exhausted? plan))))
+                              (deliver-failure! failure-map false)))
+                          (dispatch-attempt! [attempt]
+                            (-> (hc/request req-with-defaults)
+                                (.thenAccept
+                                 (reify java.util.function.Consumer
+                                   (accept [_ resp]
+                                     (let [status (:status resp)
+                                           body (maybe-parse-json-body resp)
+                                           envelope {:status status
+                                                     :headers (:headers resp)
+                                                     :body body}]
+                                       (if (and retry-policy (openrouter/retryable-failure? envelope))
+                                         (handle-failure! attempt (assoc envelope :error true))
+                                         (async/put! cell-in-chan
+                                                     [callback-event {:response {:status status :body body}}]))))))
+                                (.exceptionally
+                                 (reify java.util.function.Function
+                                   (apply [_ ex]
+                                     (handle-failure! attempt (exception->failure-map ex))
+                                     nil)))))]
+                    (dispatch-attempt! 0))))
+              {:doc "HTTP-request: async HTTP call via hato. Params: :req (hato request map with :url, :method, optional :headers, :body, :timeout, :retry-policy), :callback-event (keyword — the event type to emit with the response). JSON response bodies are automatically parsed into EDN based on content-type headers. When :retry-policy is supplied, transient 408/429/5xx/timeout errors retry up to :max-retries (hard-capped) with exponential backoff and fail closed on exhaustion. Example: {:type :http-request :req {:url \"https://api.example.com/data\" :method :get} :callback-event :api-response}"}))
 
 (.addMethod action/execute :ipc-request
             (with-meta
@@ -216,11 +250,19 @@
                                                         (= event-type (:callback-event routing-ctx)))]
                                  (if is-llm-error?
                                    (let [;; Set backoff on the failed provider
-                                         error-msg (or (get-in event-data [:body :error :message])
+                                         err-map (get-in event-data [:body :error])
+                                         raw-msg (when (map? err-map) (get-in err-map [:metadata :raw]))
+                                         nested-msg (when (map? err-map) (:message err-map))
+                                         error-msg (or (when (and (= "Provider returned error" nested-msg)
+                                                                  (string? raw-msg))
+                                                         raw-msg)
+                                                       nested-msg
                                                        (:reason event-data)
                                                        "HTTP error")
                                          status (or (:status event-data) 500)
-                                         backoff-ms (if (= status 429) 60000 1000)
+                                         rate-limited? (or (= status 429)
+                                                           (and (map? err-map) (= 429 (:code err-map))))
+                                         backoff-ms (if rate-limited? 60000 1000)
                                          state-with-backoff (llm/update-provider-state
                                                              state
                                                              {:error true :reason error-msg :backoff-ms backoff-ms})]

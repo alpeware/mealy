@@ -14,6 +14,36 @@
   "Canonical default free-tier OpenRouter model from the free-models collection."
   "baidu/ernie-5.5-flash-preview:free")
 
+(def default-timeout-ms
+  "Bounded per-attempt HTTP timeout in milliseconds (30 seconds)."
+  30000)
+
+(def default-retry-policy
+  "Bounded retry policy for transient OpenRouter free-tier 429/5xx/timeout errors.
+   Hard-capped to prevent unbounded spinning on shared free-tier quotas."
+  {:max-retries 2
+   :base-backoff-ms 500
+   :max-backoff-ms 8000})
+
+(def ^:private max-allowed-retries
+  "Hard upper bound on per-request retries regardless of caller configuration."
+  5)
+
+(defn- normalize-retry-policy [policy]
+  (let [p (if (map? policy) policy {})
+        max-r (long (or (:max-retries p) (:max-retries default-retry-policy)))
+        bounded-r (min max-allowed-retries (max 0 max-r))
+        base-ms (max 0 (long (or (:base-backoff-ms p) (:base-backoff-ms default-retry-policy))))
+        max-ms (max base-ms (long (or (:max-backoff-ms p) (:max-backoff-ms default-retry-policy))))]
+    {:max-retries bounded-r
+     :base-backoff-ms base-ms
+     :max-backoff-ms max-ms}))
+
+(defn- resolve-timeout-ms [timeout-ms]
+  (if (and (number? timeout-ms) (pos? (long timeout-ms)))
+    (long timeout-ms)
+    default-timeout-ms))
+
 (defn- encode-json [m]
   #?(:clj (json/generate-string m)
      :cljs (.stringify js/JSON (clj->js m))))
@@ -48,11 +78,12 @@
 (defn build-request
   "Pure function to build an HTTP request descriptor map for the OpenRouter Responses API.
    Supports `(build-request api-key model messages)` and `(build-request api-key model messages opts)`
-   where `opts` may include `:url`, `:referer`, `:title`, `:instructions`, and `:max-output-tokens`."
+   where `opts` may include `:url`, `:referer`, `:title`, `:instructions`, `:max-output-tokens`,
+   `:timeout-ms`, and `:retry-policy`."
   ([api-key model messages]
    (build-request api-key model messages nil))
   ([api-key model messages opts]
-   (let [{:keys [url referer title instructions max-output-tokens]} opts
+   (let [{:keys [url referer title instructions max-output-tokens timeout-ms retry-policy]} opts
          payload (cond-> {:model (resolve-model model)
                           :input (format-input messages)}
                    (and (string? instructions) (not (str/blank? instructions)))
@@ -70,7 +101,9 @@
      {:method :post
       :url (resolve-url url)
       :headers headers
-      :body (encode-json payload)})))
+      :body (encode-json payload)
+      :timeout (resolve-timeout-ms timeout-ms)
+      :retry-policy (normalize-retry-policy retry-policy)})))
 
 (defn- parse-body-safe [body]
   (cond
@@ -201,3 +234,86 @@
         {:error true
          :reason "Invalid OpenRouter response format"
          :backoff-ms 1000}))))
+
+(def ^:private retryable-statuses
+  #{408 429 500 502 503 504})
+
+(def ^:private fatal-statuses
+  #{400 401 403 404 422})
+
+(defn- parse-numeric-code [code]
+  (cond
+    (number? code) (long code)
+    (string? code) (let [trimmed (str/trim code)]
+                     (when (re-matches #"\d+" trimmed)
+                       #?(:clj (Long/parseLong trimmed)
+                          :cljs (js/parseInt trimmed 10))))
+    :else nil))
+
+(defn retryable-failure?
+  "Returns true when `failure` represents a transient OpenRouter/network condition
+   eligible for bounded retry (408, 429, 5xx, upstream rate-limit, timeout, or transport reset).
+   Deterministic client errors (400, 401, 403, 404, 422) never retry."
+  [failure]
+  (if-not (map? failure)
+    false
+    (let [status (:status failure)
+          parsed-body (parse-body-safe (:body failure))
+          nested-err (when (map? parsed-body) (:error parsed-body))
+          nested-code (parse-numeric-code (when (map? nested-err) (:code nested-err)))
+          reason (str (or (:reason failure) ""))]
+      (cond
+        (contains? fatal-statuses status) false
+        (contains? fatal-statuses nested-code) false
+        (contains? retryable-statuses status) true
+        (contains? retryable-statuses nested-code) true
+        (true? (:timed-out? failure)) true
+        (rate-limited? status parsed-body reason) true
+        (boolean (re-find #"(?i)timeout|timed out|reset|refused|eof|broken pipe|connect|overloaded|capacity|temporarily|unavailable"
+                          reason)) true
+        (and (true? (:error failure)) (nil? status)) true
+        :else false))))
+
+(defn- parse-retry-after-ms [headers]
+  (when (map? headers)
+    (when-let [ra (or (get headers "retry-after")
+                      (get headers "Retry-After")
+                      (:retry-after headers))]
+      (let [trimmed (str/trim (str ra))]
+        (when (re-matches #"\d+" trimmed)
+          (* 1000 #?(:clj (Long/parseLong trimmed)
+                     :cljs (js/parseInt trimmed 10))))))))
+
+(defn- compute-retry-delay-ms [policy attempt failure]
+  (let [{:keys [base-backoff-ms max-backoff-ms]} policy
+        shift (min 16 (max 0 (long attempt)))
+        exp-delay (* base-backoff-ms (bit-shift-left 1 shift))
+        ra-ms (or (parse-retry-after-ms (:headers failure)) 0)]
+    (min max-backoff-ms (max exp-delay ra-ms))))
+
+(defn plan-retry
+  "Pure Sans-IO bounded retry planner.
+   Given `policy`, zero-indexed `attempt`, and `failure` map:
+   - If `(and (< attempt max-retries) (retryable-failure? failure))`, returns
+     `{:retry? true :next-attempt (inc attempt) :delay-ms <long> :reason <string>}`.
+   - Otherwise fails closed with
+     `{:retry? false :exhausted? <bool> :attempts-used (inc attempt) :parsed <error-map>}`."
+  [policy attempt failure]
+  (let [norm-policy (normalize-retry-policy policy)
+        att (max 0 (long (or attempt 0)))
+        retryable? (retryable-failure? failure)
+        parsed-err (let [p (parse-response failure)]
+                     (if (:error p)
+                       p
+                       {:error true
+                        :reason (or (:reason failure) "OpenRouter request failed")
+                        :backoff-ms 1000}))]
+    (if (and retryable? (< att (:max-retries norm-policy)))
+      {:retry? true
+       :next-attempt (inc att)
+       :delay-ms (compute-retry-delay-ms norm-policy att failure)
+       :reason (:reason parsed-err)}
+      {:retry? false
+       :exhausted? (boolean retryable?)
+       :attempts-used (inc att)
+       :parsed parsed-err})))
