@@ -11,8 +11,8 @@
   "https://openrouter.ai/api/v1/responses")
 
 (def default-model
-  "Canonical default free-tier OpenRouter model from the free-models collection."
-  "baidu/ernie-5.5-flash-preview:free")
+  "Canonical default free-tier OpenRouter model router from the free-models collection."
+  "openrouter/free")
 
 (def default-timeout-ms
   "Bounded per-attempt HTTP timeout in milliseconds (30 seconds)."
@@ -71,32 +71,70 @@
     model
     default-model))
 
+(defn- format-input-item [m]
+  (if (and (map? m) (or (contains? m :type) (contains? m "type")))
+    m
+    {:role (str (or (:role m) (get m "role") "user"))
+     :content (str (or (:content m) (get m "content") ""))}))
+
 (defn- format-input [messages]
   (cond
     (string? messages) messages
-    (sequential? messages) (mapv (fn [m]
-                                   {:role (str (or (:role m) "user"))
-                                    :content (str (or (:content m) ""))})
-                                 messages)
+    (sequential? messages) (mapv format-input-item messages)
     (nil? messages) ""
     :else (str messages)))
+
+(defn mcp-tools->openrouter-tools
+  "Converts a collection of MCP `tools/list` descriptors into OpenRouter Responses API tool maps."
+  [mcp-tools]
+  (->> (or mcp-tools [])
+       (keep (fn [tool]
+               (when (map? tool)
+                 (let [tname (or (:name tool) (get tool "name"))
+                       tdesc (or (:description tool) (get tool "description") "")
+                       schema (or (:inputSchema tool) (get tool "inputSchema")
+                                  (:parameters tool) (get tool "parameters")
+                                  {"type" "object" "properties" {}})]
+                   (when (and (string? tname) (not (str/blank? tname)))
+                     {:type "function"
+                      :name tname
+                      :description (str tdesc)
+                      :parameters schema})))))
+       vec))
+
+(defn format-tool-call-output
+  "Formats a Responses API `function_call_output` input item for `call-id`."
+  [call-id output]
+  {:type "function_call_output"
+   :call_id (str (or call-id ""))
+   :output (cond
+             (string? output) output
+             (nil? output) ""
+             :else (encode-json output))})
 
 (defn build-request
   "Pure function to build an HTTP request descriptor map for the OpenRouter Responses API.
    Supports `(build-request api-key model messages)` and `(build-request api-key model messages opts)`
    where `opts` may include `:url`, `:referer`, `:title`, `:instructions`, `:max-output-tokens`,
-   `:timeout-ms`, and `:retry-policy`."
+   `:tools`, `:tool-choice`, `:timeout-ms`, and `:retry-policy`."
   ([api-key model messages]
    (build-request api-key model messages nil))
   ([api-key model messages opts]
-   (let [{:keys [url referer title instructions max-output-tokens timeout-ms retry-policy]} opts
+   (let [{:keys [url referer title instructions max-output-tokens
+                 tools tool-choice timeout-ms retry-policy]} opts
          payload (cond-> {:model (resolve-model model)
                           :input (format-input messages)}
                    (and (string? instructions) (not (str/blank? instructions)))
                    (assoc :instructions instructions)
 
                    (number? max-output-tokens)
-                   (assoc :max_output_tokens (long max-output-tokens)))
+                   (assoc :max_output_tokens (long max-output-tokens))
+
+                   (seq tools)
+                   (assoc :tools (vec tools))
+
+                   (some? tool-choice)
+                   (assoc :tool_choice tool-choice))
          headers (cond-> {"Authorization" (str "Bearer " (or api-key ""))
                           "Content-Type" "application/json"}
                    (and (string? referer) (not (str/blank? referer)))
@@ -199,11 +237,29 @@
         (if (number? total) (long total) 0))
       0)))
 
+(defn- extract-tool-calls [parsed-body]
+  (let [output (:output parsed-body)]
+    (when (sequential? output)
+      (->> output
+           (keep (fn [item]
+                   (when (and (map? item) (= "function_call" (:type item)))
+                     (let [cid (or (:call_id item) (:id item) "")]
+                       {:id cid
+                        :call-id cid
+                        :name (str (or (:name item) ""))
+                        :arguments (let [a (:arguments item)]
+                                     (cond
+                                       (string? a) a
+                                       (nil? a) "{}"
+                                       :else (encode-json a)))}))))
+           vec))))
+
 (defn parse-response
   "Pure function to parse an OpenRouter Responses API HTTP response envelope.
    Handles pre-parsed EDN maps (via `:http-request` auto-parsing) and raw JSON strings,
    plus `hato` exception envelopes (`{:error true ...}`).
-   Returns `{:response <string> :tokens <long>}` or `{:error true :reason <string> :backoff-ms <long>}`."
+   Returns `{:response <string> :tokens <long>}` (with optional `:tool-calls` vector)
+   or `{:error true :reason <string> :backoff-ms <long>}`."
   [response-map]
   (cond
     (not (map? response-map))
@@ -229,14 +285,25 @@
            :backoff-ms (if (rate-limited? status parsed-body reason) 60000 1000)})
 
         (map? parsed-body)
-        (if-let [text (extract-output-text parsed-body)]
-          {:response text
-           :tokens (extract-tokens parsed-body)}
-          {:error true
-           :reason (if (= "incomplete" (:status parsed-body))
-                     "OpenRouter response incomplete without output text"
-                     "Invalid OpenRouter response format")
-           :backoff-ms 1000})
+        (let [text (extract-output-text parsed-body)
+              tool-calls (extract-tool-calls parsed-body)
+              tokens (extract-tokens parsed-body)]
+          (cond
+            (seq tool-calls)
+            {:response (or text "")
+             :tool-calls tool-calls
+             :tokens tokens}
+
+            (some? text)
+            {:response text
+             :tokens tokens}
+
+            :else
+            {:error true
+             :reason (if (= "incomplete" (:status parsed-body))
+                       "OpenRouter response incomplete without output text"
+                       "Invalid OpenRouter response format")
+             :backoff-ms 1000}))
 
         :else
         {:error true
