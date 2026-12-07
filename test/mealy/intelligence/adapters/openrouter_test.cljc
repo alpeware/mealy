@@ -150,6 +150,17 @@
       (is (= "nonexistent/invalid-model-test is not a valid model ID" (:reason parsed)))
       (is (= 1000 (:backoff-ms parsed)))))
 
+  (testing "Upstream Provider returned error (HTTP 429) surfaces metadata.raw and 60000ms backoff"
+    (let [body {:error {:message "Provider returned error"
+                        :code 429
+                        :metadata {:raw "google/gemma-4-31b-it:free is temporarily rate-limited upstream."
+                                   :provider_name "Google AI Studio"
+                                   :provider_error_code "429"}}}
+          parsed (openrouter/parse-response {:error true :status 429 :body body})]
+      (is (true? (:error parsed)))
+      (is (= "google/gemma-4-31b-it:free is temporarily rate-limited upstream." (:reason parsed)))
+      (is (= 60000 (:backoff-ms parsed)))))
+
   (testing "Embedded 2xx response failure or network exception returns adapter error"
     (let [failed-2xx (openrouter/parse-response {:status 200
                                                  :body {:status "failed"

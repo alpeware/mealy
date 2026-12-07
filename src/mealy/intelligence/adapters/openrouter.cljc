@@ -83,9 +83,15 @@
     :else body))
 
 (defn- extract-error-reason [status response-map parsed-body]
-  (let [nested-err (when (map? parsed-body) (:error parsed-body))]
+  (let [nested-err (when (map? parsed-body) (:error parsed-body))
+        nested-msg (when (map? nested-err) (or (:message nested-err) (:error nested-err)))
+        metadata-raw (when (map? nested-err) (get-in nested-err [:metadata :raw]))]
     (or (when (string? (:reason response-map)) (:reason response-map))
-        (when (map? nested-err) (or (:message nested-err) (:error nested-err)))
+        (when (and (= "Provider returned error" nested-msg)
+                   (string? metadata-raw)
+                   (not (str/blank? metadata-raw)))
+          metadata-raw)
+        nested-msg
         (when (string? nested-err) nested-err)
         (when (and (map? parsed-body) (string? (:message parsed-body)))
           (:message parsed-body))
