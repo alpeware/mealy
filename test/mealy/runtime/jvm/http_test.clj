@@ -56,4 +56,89 @@
           (let [[val port] (async/alts!! [cell-in-chan (async/timeout 1000)])]
             (is (= port cell-in-chan))
             ;; Non-JSON body should pass through as raw string
-            (is (= [:text-result {:response {:status 200 :body "hello world"}}] val))))))))
+            (is (= [:text-result {:response {:status 200 :body "hello world"}}] val)))))))
+
+  (testing "bounded retry succeeds after transient 429 and 503 when :retry-policy is present"
+    (let [dir (temp-dir)
+          event-store (store/->JVMEventStore {:dir-path (.getAbsolutePath dir)})
+          event-bus (bus/make-bus)
+          out-chan (async/chan 10)
+          cell-in-chan (async/chan 10)
+          attempts (atom 0)]
+      (with-redefs [hc/request (fn [req]
+                                 (is (nil? (:retry-policy req)))
+                                 (let [n (swap! attempts inc)]
+                                   (case n
+                                     1 (java.util.concurrent.CompletableFuture/failedFuture
+                                        (ex-info "Rate limited" {:status 429
+                                                                 :headers {"content-type" "application/json"}
+                                                                 :body "{\"error\":{\"message\":\"rate limited\",\"code\":429}}"}))
+                                     2 (java.util.concurrent.CompletableFuture/failedFuture
+                                        (ex-info "Upstream unavailable" {:status 503
+                                                                         :headers {"content-type" "text/plain"}
+                                                                         :body "Service Unavailable"}))
+                                     (java.util.concurrent.CompletableFuture/completedFuture
+                                      {:status 200
+                                       :headers {"content-type" "application/json"}
+                                       :body "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}"}))))]
+        (let [_node (core/start-node event-store event-bus :retry-ok-node {} (async/chan) out-chan {:workers 1 :cell-in-chan cell-in-chan})]
+          (async/>!! out-chan {:type :http-request
+                               :req {:url "https://openrouter.ai/api/v1/responses"
+                                     :method :post
+                                     :retry-policy {:max-retries 2 :base-backoff-ms 5 :max-backoff-ms 20}}
+                               :callback-event :or-result})
+          (let [[val port] (async/alts!! [cell-in-chan (async/timeout 3000)])]
+            (is (= port cell-in-chan))
+            (is (= 3 @attempts))
+            (is (= :or-result (first val)))
+            (is (= 200 (get-in val [1 :response :status]))))))))
+
+  (testing "repeated 429/timeout fails closed after max-retries without unbounded spinning"
+    (let [dir (temp-dir)
+          event-store (store/->JVMEventStore {:dir-path (.getAbsolutePath dir)})
+          event-bus (bus/make-bus)
+          out-chan (async/chan 10)
+          cell-in-chan (async/chan 10)
+          attempts (atom 0)]
+      (with-redefs [hc/request (fn [_]
+                                 (swap! attempts inc)
+                                 (java.util.concurrent.CompletableFuture/failedFuture
+                                  (java.net.SocketTimeoutException. "Read timed out")))]
+        (let [_node (core/start-node event-store event-bus :retry-exhaust-node {} (async/chan) out-chan {:workers 1 :cell-in-chan cell-in-chan})]
+          (async/>!! out-chan {:type :http-request
+                               :req {:url "https://openrouter.ai/api/v1/responses"
+                                     :method :post
+                                     :retry-policy {:max-retries 2 :base-backoff-ms 5 :max-backoff-ms 20}}
+                               :callback-event :or-exhaust})
+          (let [[val port] (async/alts!! [cell-in-chan (async/timeout 3000)])]
+            (is (= port cell-in-chan))
+            (is (= 3 @attempts))
+            (is (= :or-exhaust (first val)))
+            (is (true? (get-in val [1 :error])))
+            (is (true? (get-in val [1 :exhausted?]))))))))
+
+  (testing "fatal 400 error never retries and fails closed on attempt 1"
+    (let [dir (temp-dir)
+          event-store (store/->JVMEventStore {:dir-path (.getAbsolutePath dir)})
+          event-bus (bus/make-bus)
+          out-chan (async/chan 10)
+          cell-in-chan (async/chan 10)
+          attempts (atom 0)]
+      (with-redefs [hc/request (fn [_]
+                                 (swap! attempts inc)
+                                 (java.util.concurrent.CompletableFuture/failedFuture
+                                  (ex-info "Bad request" {:status 400
+                                                          :headers {"content-type" "application/json"}
+                                                          :body "{\"error\":{\"message\":\"bad model\",\"code\":400}}"})))]
+        (let [_node (core/start-node event-store event-bus :retry-fatal-node {} (async/chan) out-chan {:workers 1 :cell-in-chan cell-in-chan})]
+          (async/>!! out-chan {:type :http-request
+                               :req {:url "https://openrouter.ai/api/v1/responses"
+                                     :method :post
+                                     :retry-policy {:max-retries 2 :base-backoff-ms 5 :max-backoff-ms 20}}
+                               :callback-event :or-fatal})
+          (let [[val port] (async/alts!! [cell-in-chan (async/timeout 3000)])]
+            (is (= port cell-in-chan))
+            (is (= 1 @attempts))
+            (is (= :or-fatal (first val)))
+            (is (true? (get-in val [1 :error])))
+            (is (= 400 (get-in val [1 :status])))))))))

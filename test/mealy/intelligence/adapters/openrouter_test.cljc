@@ -177,8 +177,75 @@
 #?(:clj
    (deftest namespace-purity-test
      (testing "Namespace exports only pure adapter symbols"
-       (is (= #{'default-url 'default-model 'build-request 'parse-response}
+       (is (= #{'default-url 'default-model 'default-timeout-ms 'default-retry-policy
+                'build-request 'parse-response 'retryable-failure? 'plan-retry}
               (set (keys (ns-publics 'mealy.intelligence.adapters.openrouter))))))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec build-request-clamps-retry-policy-and-timeout-test
+  100
+  (prop/for-all [api-key gen/string-alphanumeric
+                 raw-retries (gen/choose -5 500)
+                 base-ms (gen/choose 10 2000)
+                 max-ms (gen/choose 100 15000)]
+                (let [req (openrouter/build-request api-key nil "ping"
+                                                    {:timeout-ms 15000
+                                                     :retry-policy {:max-retries raw-retries
+                                                                    :base-backoff-ms base-ms
+                                                                    :max-backoff-ms max-ms}})
+                      rp (:retry-policy req)]
+                  (and (= 15000 (:timeout req))
+                       (<= 0 (:max-retries rp) 5)
+                       (>= (:max-backoff-ms rp) (:base-backoff-ms rp))))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec retryable-failure-classification-test
+  100
+  (prop/for-all [retry-status (gen/elements [408 429 500 502 503 504])
+                 fatal-status (gen/elements [400 401 403 404 422])]
+                (and (true? (openrouter/retryable-failure? {:error true :status retry-status}))
+                     (true? (openrouter/retryable-failure? {:status retry-status :body {:error {:message "busy"}}}))
+                     (true? (openrouter/retryable-failure? {:error true :timed-out? true :reason "Request timed out"}))
+                     (true? (openrouter/retryable-failure? {:error true :reason "Connection reset"}))
+                     (false? (openrouter/retryable-failure? {:error true :status fatal-status :body {:error {:message "bad request"}}}))
+                     (false? (openrouter/retryable-failure? {:status fatal-status :body {:error {:message "invalid key"}}})))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec plan-retry-bounded-backoff-and-fail-closed-test
+  100
+  (prop/for-all [max-retries (gen/choose 0 5)
+                 base-ms (gen/choose 10 1000)
+                 max-ms (gen/choose 500 10000)
+                 retry-after (gen/choose 0 20)]
+                (let [policy {:max-retries max-retries
+                              :base-backoff-ms base-ms
+                              :max-backoff-ms (max base-ms max-ms)}
+                      transient-err {:error true
+                                     :status 429
+                                     :headers {"retry-after" (str retry-after)}
+                                     :body {:error {:message "Provider returned error"
+                                                    :code 429
+                                                    :metadata {:raw "upstream rate-limit"}}}}
+                      fatal-err {:error true :status 400 :body {:error {:message "bad model"}}}
+                      plans (mapv #(openrouter/plan-retry policy % transient-err)
+                                  (range (inc max-retries)))
+                      exhausted (last plans)
+                      fatal-plan (openrouter/plan-retry policy 0 fatal-err)]
+                  (and
+                   ;; All attempts < max-retries schedule bounded retries
+                   (every? (fn [p]
+                             (and (true? (:retry? p))
+                                  (<= 0 (:delay-ms p) (:max-backoff-ms policy))))
+                           (butlast plans))
+                   ;; Attempt == max-retries fails closed
+                   (false? (:retry? exhausted))
+                   (true? (:exhausted? exhausted))
+                   (true? (get-in exhausted [:parsed :error]))
+                   (= 60000 (get-in exhausted [:parsed :backoff-ms]))
+                   ;; Fatal 4xx fails closed immediately on attempt 0
+                   (false? (:retry? fatal-plan))
+                   (false? (:exhausted? fatal-plan))
+                   (true? (get-in fatal-plan [:parsed :error]))))))
 
 (deftest route-and-parse-openrouter-provider-test
   (testing "route-llm-request emits :http-request for :openrouter and parse-llm-response decodes output"
