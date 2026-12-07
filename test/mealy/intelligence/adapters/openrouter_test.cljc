@@ -186,8 +186,74 @@
    (deftest namespace-purity-test
      (testing "Namespace exports only pure adapter symbols"
        (is (= #{'default-url 'default-model 'default-timeout-ms 'default-retry-policy
-                'build-request 'parse-response 'retryable-failure? 'plan-retry}
+                'build-request 'parse-response 'retryable-failure? 'plan-retry
+                'mcp-tools->openrouter-tools 'format-tool-call-output}
               (set (keys (ns-publics 'mealy.intelligence.adapters.openrouter))))))))
+
+(deftest default-model-is-openrouter-free-test
+  (testing "Canonical default-model targets active OpenRouter free router"
+    (is (= "openrouter/free" openrouter/default-model))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec build-request-with-tools-and-tool-outputs-test
+  100
+  (prop/for-all [tool-name gen/string-alphanumeric
+                 call-id gen/string-alphanumeric
+                 out-val gen/string-alphanumeric]
+                (let [tname (if (seq tool-name) tool-name "bitecho_inbox")
+                      cid (if (seq call-id) call-id "call_1")
+                      mcp-tools [{"name" tname
+                                  "description" "Read inbox"
+                                  "inputSchema" {"type" "object"
+                                                 "properties" {"peek" {"type" "boolean"}}}}]
+                      or-tools (openrouter/mcp-tools->openrouter-tools mcp-tools)
+                      tool-out (openrouter/format-tool-call-output cid {:ok true :val out-val})
+                      msgs [{:role "user" :content "check inbox"}
+                            {:type "function_call" :call_id cid :name tname :arguments "{}"}
+                            tool-out]
+                      req (openrouter/build-request "sk-test" nil msgs
+                                                    {:tools or-tools
+                                                     :tool-choice "auto"})]
+                  (and (= :post (:method req))
+                       (= 1 (count or-tools))
+                       (= "function" (get-in or-tools [0 :type]))
+                       (= tname (get-in or-tools [0 :name]))
+                       (= "function_call_output" (:type tool-out))
+                       (= cid (:call_id tool-out))
+                       (string? (:output tool-out))
+                       (re-find #"\"tools\":" (:body req))
+                       (re-find #"\"function_call_output\"" (:body req))))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec parse-response-extracts-function-calls-test
+  100
+  (prop/for-all [call-id gen/string-alphanumeric
+                 tool-name gen/string-alphanumeric
+                 in-toks (gen/choose 1 1000)
+                 out-toks (gen/choose 1 1000)]
+                (let [cid (str "call_" call-id)
+                      tname (if (seq tool-name) tool-name "bitecho_send")
+                      args-json "{\"subnet_id\":\"chat/simon-nexus-axiom\",\"text\":\"hi\"}"
+                      resp {:status 200
+                            :body {:id "gen-fc"
+                                   :object "response"
+                                   :status "completed"
+                                   :output [{:type "reasoning"
+                                             :content [{:type "reasoning_text" :text "calling tool"}]}
+                                            {:type "function_call"
+                                             :call_id cid
+                                             :name tname
+                                             :arguments args-json}]
+                                   :usage {:input_tokens in-toks
+                                           :output_tokens out-toks
+                                           :total_tokens (+ in-toks out-toks)}}}
+                      parsed (openrouter/parse-response resp)]
+                  (and (nil? (:error parsed))
+                       (= (+ in-toks out-toks) (:tokens parsed))
+                       (= 1 (count (:tool-calls parsed)))
+                       (= cid (get-in parsed [:tool-calls 0 :call-id]))
+                       (= tname (get-in parsed [:tool-calls 0 :name]))
+                       (= args-json (get-in parsed [:tool-calls 0 :arguments]))))))
 
 #_{:clj-kondo/ignore [:missing-docstring]}
 (defspec build-request-clamps-retry-policy-and-timeout-test

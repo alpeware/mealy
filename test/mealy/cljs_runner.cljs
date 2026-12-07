@@ -3,6 +3,7 @@
             [mealy.agent.graph-test]
             [mealy.graph.runtime-test]
             [mealy.intelligence.adapters.openrouter-test]
+            [mealy.intelligence.mcp-test]
             [mealy.lab.phase0-scenarios-test]))
 
 (defmethod test/report [::test/default :end-run-tests] [m]
@@ -18,6 +19,7 @@
    'mealy.agent.graph-test
    'mealy.graph.runtime-test
    'mealy.intelligence.adapters.openrouter-test
+   'mealy.intelligence.mcp-test
    'mealy.lab.phase0-scenarios-test))
 
 (set! *main-cli-fn* -main)
