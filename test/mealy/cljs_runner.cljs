@@ -2,6 +2,7 @@
   (:require [cljs.test :as test :include-macros true]
             [mealy.agent.graph-test]
             [mealy.graph.runtime-test]
+            [mealy.intelligence.adapters.openrouter-test]
             [mealy.lab.phase0-scenarios-test]))
 
 (defmethod test/report [::test/default :end-run-tests] [m]
@@ -16,6 +17,7 @@
   (test/run-tests
    'mealy.agent.graph-test
    'mealy.graph.runtime-test
+   'mealy.intelligence.adapters.openrouter-test
    'mealy.lab.phase0-scenarios-test))
 
 (set! *main-cli-fn* -main)

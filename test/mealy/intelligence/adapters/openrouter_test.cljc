@@ -1,0 +1,205 @@
+(ns mealy.intelligence.adapters.openrouter-test
+  "Tests for the OpenRouter Responses API Adapter (`https://openrouter.ai/api/v1/responses`)."
+  (:require #?(:clj [cheshire.core :as json])
+            [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.clojure-test :refer [defspec]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
+            [mealy.intelligence.adapters.openrouter :as openrouter]
+            [mealy.intelligence.llm :as llm]))
+
+(defn- encode-json [m]
+  #?(:clj (json/generate-string m)
+     :cljs (.stringify js/JSON (clj->js m))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec build-request-test
+  100
+  (prop/for-all [api-key gen/string-alphanumeric
+                 model-raw gen/string-alphanumeric
+                 system-prompt gen/string-alphanumeric
+                 user-prompt gen/string-alphanumeric]
+                (let [messages [{:role "system" :content system-prompt}
+                                {:role "user" :content user-prompt}]
+                      model (if (seq model-raw) model-raw openrouter/default-model)
+                      req (openrouter/build-request api-key model messages)
+                      expected-body (encode-json {:model model
+                                                  :input messages})]
+                  (and
+                   (= (:method req) :post)
+                   (= (:url req) openrouter/default-url)
+                   (= (get-in req [:headers "Authorization"]) (str "Bearer " api-key))
+                   (= (get-in req [:headers "Content-Type"]) "application/json")
+                   (= (:body req) expected-body)))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec build-request-string-input-and-opts-test
+  100
+  (prop/for-all [api-key gen/string-alphanumeric
+                 prompt gen/string-alphanumeric
+                 referer gen/string-alphanumeric
+                 title gen/string-alphanumeric]
+                (let [req (openrouter/build-request api-key nil prompt
+                                                    {:url "https://openrouter.ai/api/v1"
+                                                     :referer (when (seq referer) (str "https://" referer ".org"))
+                                                     :title (when (seq title) title)})
+                      expected-body (encode-json {:model openrouter/default-model
+                                                  :input prompt})]
+                  (and
+                   (= (:method req) :post)
+                   (= (:url req) "https://openrouter.ai/api/v1/responses")
+                   (= (:body req) expected-body)
+                   (if (seq referer)
+                     (= (get-in req [:headers "HTTP-Referer"]) (str "https://" referer ".org"))
+                     (not (contains? (:headers req) "HTTP-Referer")))
+                   (if (seq title)
+                     (= (get-in req [:headers "X-Title"]) title)
+                     (not (contains? (:headers req) "X-Title")))))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec parse-response-ignores-reasoning-and-sums-tokens-test
+  100
+  (prop/for-all [reasoning-text gen/string-alphanumeric
+                 answer-text gen/string-alphanumeric
+                 in-toks (gen/choose 0 50000)
+                 out-toks (gen/choose 0 50000)]
+                (let [total (+ in-toks out-toks)
+                      resp {:status 200
+                            :body {:id "gen-123"
+                                   :object "response"
+                                   :model openrouter/default-model
+                                   :status "completed"
+                                   :output [{:id "rs_1"
+                                             :type "reasoning"
+                                             :status "completed"
+                                             :content [{:type "reasoning_text"
+                                                        :text (str "REASONING:" reasoning-text)}]}
+                                            {:id "msg_1"
+                                             :type "message"
+                                             :role "assistant"
+                                             :status "completed"
+                                             :content [{:type "output_text"
+                                                        :text answer-text}]}]
+                                   :error nil
+                                   :usage {:input_tokens in-toks
+                                           :output_tokens out-toks
+                                           :total_tokens total}}}
+                      parsed (openrouter/parse-response resp)]
+                  (and
+                   (= (:response parsed) answer-text)
+                   (= (:tokens parsed) total)
+                   (nil? (:error parsed))))))
+
+(deftest parse-response-test
+  (testing "Responses API live payload shape (pre-parsed EDN map)"
+    (let [body {:id "gen-1796613494-abc"
+                :object "response"
+                :model "baidu/ernie-5.5-flash-preview:free"
+                :status "completed"
+                :output [{:id "rs_tmp"
+                          :type "reasoning"
+                          :status "completed"
+                          :content [{:type "reasoning_text" :text "internal thought"}]}
+                         {:id "msg_tmp"
+                          :type "message"
+                          :role "assistant"
+                          :status "completed"
+                          :content [{:type "output_text" :text "Hello from Bitecho."}]}]
+                :error nil
+                :usage {:input_tokens 43 :output_tokens 75 :total_tokens 118 :cost 0}}
+          parsed (openrouter/parse-response {:status 200 :body body})]
+      (is (= "Hello from Bitecho." (:response parsed)))
+      (is (= 118 (:tokens parsed)))
+      (is (nil? (:error parsed)))))
+
+  (testing "Responses API JSON string body parsing (CLJ and CLJS)"
+    (let [json-body (encode-json {:id "gen-1"
+                                  :object "response"
+                                  :status "completed"
+                                  :output [{:type "message"
+                                            :role "assistant"
+                                            :content [{:type "output_text" :text "42"}]}]
+                                  :usage {:input_tokens 10 :output_tokens 2}})
+          parsed (openrouter/parse-response {:status 200 :body json-body})]
+      (is (= "42" (:response parsed)))
+      (is (= 12 (:tokens parsed)))
+      (is (nil? (:error parsed)))))
+
+  (testing "Chat Completions fallback payload parsing"
+    (let [body {:choices [{:index 0
+                           :message {:role "assistant" :content "Compat reply"}}]
+                :usage {:total_tokens 15}}
+          parsed (openrouter/parse-response {:status 200 :body body})]
+      (is (= "Compat reply" (:response parsed)))
+      (is (= 15 (:tokens parsed)))))
+
+  (testing "Rate-limit 429 from HTTP status or hato error envelope triggers 60000ms backoff"
+    (let [body {:error {:message "Rate limit exceeded: free-models-per-min" :code 429}}
+          parsed-status (openrouter/parse-response {:status 429 :body body})
+          parsed-hato (openrouter/parse-response {:error true :status 429 :body body})]
+      (is (true? (:error parsed-status)))
+      (is (= "Rate limit exceeded: free-models-per-min" (:reason parsed-status)))
+      (is (= 60000 (:backoff-ms parsed-status)))
+      (is (true? (:error parsed-hato)))
+      (is (= 60000 (:backoff-ms parsed-hato)))))
+
+  (testing "400 invalid model ID returns structured adapter error"
+    (let [body {:error {:message "nonexistent/invalid-model-test is not a valid model ID" :code 400}}
+          parsed (openrouter/parse-response {:error true :status 400 :body body})]
+      (is (true? (:error parsed)))
+      (is (= "nonexistent/invalid-model-test is not a valid model ID" (:reason parsed)))
+      (is (= 1000 (:backoff-ms parsed)))))
+
+  (testing "Embedded 2xx response failure or network exception returns adapter error"
+    (let [failed-2xx (openrouter/parse-response {:status 200
+                                                 :body {:status "failed"
+                                                        :error {:message "Upstream provider error"}}})
+          net-err (openrouter/parse-response {:error true :reason "Connection reset"})
+          nil-err (openrouter/parse-response nil)]
+      (is (true? (:error failed-2xx)))
+      (is (= "Upstream provider error" (:reason failed-2xx)))
+      (is (= 1000 (:backoff-ms failed-2xx)))
+      (is (true? (:error net-err)))
+      (is (= "Connection reset" (:reason net-err)))
+      (is (true? (:error nil-err))))))
+
+#?(:clj
+   (deftest namespace-purity-test
+     (testing "Namespace exports only pure adapter symbols"
+       (is (= #{'default-url 'default-model 'build-request 'parse-response}
+              (set (keys (ns-publics 'mealy.intelligence.adapters.openrouter))))))))
+
+(deftest route-and-parse-openrouter-provider-test
+  (testing "route-llm-request emits :http-request for :openrouter and parse-llm-response decodes output"
+    (let [state {:memory {:providers {"openrouter-free" {:provider-id "openrouter-free"
+                                                         :adapter-type :openrouter
+                                                         :api-key "sk-or-test-key"
+                                                         :model "baidu/ernie-5.5-flash-preview:free"
+                                                         :referer "https://bitecho.org"
+                                                         :title "Mealy"
+                                                         :budget 100000
+                                                         :rpm 20
+                                                         :complexity :high
+                                                         :status :healthy}}}}
+          messages [{:role "user" :content "What is the meaning of life?"}]
+          result (llm/route-llm-request state messages :high 50 :llm-response)
+          action (first (:actions result))
+          routed-state (:state result)
+          parsed (llm/parse-llm-response routed-state
+                                         {:status 200
+                                          :body {:status "completed"
+                                                 :output [{:type "message"
+                                                           :role "assistant"
+                                                           :content [{:type "output_text"
+                                                                      :text "42"}]}]
+                                                 :usage {:input_tokens 10
+                                                         :output_tokens 5
+                                                         :total_tokens 15}}})]
+      (is (= :http-request (:type action)))
+      (is (= :llm-response (:callback-event action)))
+      (is (= "https://openrouter.ai/api/v1/responses" (get-in action [:req :url])))
+      (is (= "Bearer sk-or-test-key" (get-in action [:req :headers "Authorization"])))
+      (is (= "https://bitecho.org" (get-in action [:req :headers "HTTP-Referer"])))
+      (is (= "Mealy" (get-in action [:req :headers "X-Title"])))
+      (is (= "42" (:response parsed)))
+      (is (= 15 (:tokens parsed))))))
