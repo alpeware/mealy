@@ -143,49 +143,49 @@
             (is (true? (get-in val [1 :error])))
             (is (= 400 (get-in val [1 :status])))))))
 
-  (testing "malformed non-numeric or non-positive :timeout falls back cleanly without ClassCastException (L3)"
-    (is (= 30000 (core/sanitize-timeout-ms "not-a-number" 30000)))
-    (is (= 30000 (core/sanitize-timeout-ms nil 30000)))
-    (is (= 30000 (core/sanitize-timeout-ms -10 30000)))
-    (is (= 30000 (core/sanitize-timeout-ms 0 30000)))
-    (is (= 42 (core/sanitize-timeout-ms 42.9 30000)))
-    (let [dir (temp-dir)
-          event-store (store/->JVMEventStore {:dir-path (.getAbsolutePath dir)})
-          event-bus (bus/make-bus)
-          out-chan (async/chan 10)
-          cell-in-chan (async/chan 10)]
-      (with-redefs [hc/request (fn [req]
-                                 (is (number? (:timeout req)))
-                                 (is (pos? (:timeout req)))
-                                 (java.util.concurrent.CompletableFuture/completedFuture
-                                  {:status 200
-                                   :headers {"content-type" "text/plain"}
-                                   :body "ok"}))]
-        (let [_node (core/start-node event-store event-bus :bad-timeout-node {} (async/chan) out-chan {:workers 1 :cell-in-chan cell-in-chan})]
-          (async/>!! out-chan {:type :http-request
-                               :req {:url "https://example.com" :method :get :timeout "30000"}
-                               :callback-event :bad-timeout-ok})
-          (let [[val port] (async/alts!! [cell-in-chan (async/timeout 2000)])]
-            (is (= port cell-in-chan))
-            (is (= [:bad-timeout-ok {:response {:status 200 :body "ok"}}] val)))))))
-
-  (testing "shared execute-http-async helper executes bounded async retries with shared timeout defaults (L2)"
-    (let [attempts (atom 0)]
-      (with-redefs [hc/request (fn [req]
-                                 (swap! attempts inc)
-                                 (is (= 30000 (:timeout req)))
-                                 (if (= 1 @attempts)
-                                   (java.util.concurrent.CompletableFuture/failedFuture
-                                    (java.net.SocketTimeoutException. "transient"))
+    (testing "malformed non-numeric or non-positive :timeout falls back cleanly without ClassCastException (L3)"
+      (is (= 30000 (core/sanitize-timeout-ms "not-a-number" 30000)))
+      (is (= 30000 (core/sanitize-timeout-ms nil 30000)))
+      (is (= 30000 (core/sanitize-timeout-ms -10 30000)))
+      (is (= 30000 (core/sanitize-timeout-ms 0 30000)))
+      (is (= 42 (core/sanitize-timeout-ms 42.9 30000)))
+      (let [dir (temp-dir)
+            event-store (store/->JVMEventStore {:dir-path (.getAbsolutePath dir)})
+            event-bus (bus/make-bus)
+            out-chan (async/chan 10)
+            cell-in-chan (async/chan 10)]
+        (with-redefs [hc/request (fn [req]
+                                   (is (number? (:timeout req)))
+                                   (is (pos? (:timeout req)))
                                    (java.util.concurrent.CompletableFuture/completedFuture
                                     {:status 200
-                                     :headers {"content-type" "application/json"}
-                                     :body "{\"ok\":true}"})))]
-        (let [res (.get (core/execute-http-async
-                         {:url "https://openrouter.ai/api/v1/responses"
-                          :method :post
-                          :retry-policy {:max-retries 1 :base-backoff-ms 5 :max-backoff-ms 20}})
-                        3 java.util.concurrent.TimeUnit/SECONDS)]
-          (is (= 2 @attempts))
-          (is (true? (:ok? res)))
-          (is (= {:ok true} (:body res)))))))))
+                                     :headers {"content-type" "text/plain"}
+                                     :body "ok"}))]
+          (let [_node (core/start-node event-store event-bus :bad-timeout-node {} (async/chan) out-chan {:workers 1 :cell-in-chan cell-in-chan})]
+            (async/>!! out-chan {:type :http-request
+                                 :req {:url "https://example.com" :method :get :timeout "30000"}
+                                 :callback-event :bad-timeout-ok})
+            (let [[val port] (async/alts!! [cell-in-chan (async/timeout 2000)])]
+              (is (= port cell-in-chan))
+              (is (= [:bad-timeout-ok {:response {:status 200 :body "ok"}}] val)))))))
+
+    (testing "shared execute-http-async helper executes bounded async retries with shared timeout defaults (L2)"
+      (let [attempts (atom 0)]
+        (with-redefs [hc/request (fn [req]
+                                   (swap! attempts inc)
+                                   (is (= 30000 (:timeout req)))
+                                   (if (= 1 @attempts)
+                                     (java.util.concurrent.CompletableFuture/failedFuture
+                                      (java.net.SocketTimeoutException. "transient"))
+                                     (java.util.concurrent.CompletableFuture/completedFuture
+                                      {:status 200
+                                       :headers {"content-type" "application/json"}
+                                       :body "{\"ok\":true}"})))]
+          (let [res (.get (core/execute-http-async
+                           {:url "https://openrouter.ai/api/v1/responses"
+                            :method :post
+                            :retry-policy {:max-retries 1 :base-backoff-ms 5 :max-backoff-ms 20}})
+                          3 java.util.concurrent.TimeUnit/SECONDS)]
+            (is (= 2 @attempts))
+            (is (true? (:ok? res)))
+            (is (= {:ok true} (:body res)))))))))

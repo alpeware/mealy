@@ -73,52 +73,90 @@
                    (when timed-out? "HTTP request timed out"))
        :timed-out? timed-out?})))
 
+(defn sanitize-timeout-ms
+  "Coerces `timeout-ms` to a positive finite long millisecond duration, or falls back to `default-ms`."
+  ([timeout-ms]
+   (sanitize-timeout-ms timeout-ms openrouter/default-timeout-ms))
+  ([timeout-ms default-ms]
+   (if (and (number? timeout-ms)
+            (Double/isFinite (double timeout-ms))
+            (pos? timeout-ms))
+     (long timeout-ms)
+     (long default-ms))))
+
+(defn execute-http-async
+  "Executes an HTTP request asynchronously via `hato.client/request` with hard `.orTimeout` enforcement
+   and bounded `core.async` exponential-backoff retries when `:retry-policy` is supplied.
+   Returns a `CompletableFuture` resolving to `{:ok? true :status ... :headers ... :body ...}`
+   or `{:ok? false :failure <failure-map> :exhausted? <bool>}`."
+  [req]
+  (let [result-fut (java.util.concurrent.CompletableFuture.)
+        retry-policy (:retry-policy req)
+        clean-req (dissoc req :retry-policy)
+        timeout-ms (sanitize-timeout-ms (:timeout clean-req) openrouter/default-timeout-ms)
+        req-with-defaults (merge {:connection-timeout openrouter/default-timeout-ms}
+                                 clean-req
+                                 {:timeout timeout-ms
+                                  :async? true})]
+    (letfn [(fail! [failure-map exhausted?]
+              (.complete result-fut {:ok? false
+                                     :failure failure-map
+                                     :exhausted? (boolean exhausted?)}))
+            (handle-failure! [attempt failure-map]
+              (if retry-policy
+                (let [plan (openrouter/plan-retry retry-policy attempt failure-map)]
+                  (if (:retry? plan)
+                    (async/go
+                      (<! (async/timeout (:delay-ms plan)))
+                      (dispatch-attempt! (:next-attempt plan)))
+                    (fail! failure-map (:exhausted? plan))))
+                (fail! failure-map false)))
+            (dispatch-attempt! [attempt]
+              (-> (.orTimeout (hc/request req-with-defaults)
+                              timeout-ms
+                              java.util.concurrent.TimeUnit/MILLISECONDS)
+                  (.thenAccept
+                   (reify java.util.function.Consumer
+                     (accept [_ resp]
+                       (let [status (:status resp)
+                             body (maybe-parse-json-body resp)
+                             envelope {:status status
+                                       :headers (:headers resp)
+                                       :body body}]
+                         (if (or (and retry-policy
+                                      (or (< status 200)
+                                          (>= status 300)
+                                          (openrouter/retryable-failure? envelope)))
+                                 (and (false? (:throw-exceptions? clean-req))
+                                      (or (< status 200) (>= status 300))))
+                           (handle-failure! attempt (assoc envelope :error true))
+                           (.complete result-fut {:ok? true
+                                                  :status status
+                                                  :headers (:headers resp)
+                                                  :body body}))))))
+                  (.exceptionally
+                   (reify java.util.function.Function
+                     (apply [_ ex]
+                       (handle-failure! attempt (exception->failure-map ex))
+                       nil)))))]
+      (dispatch-attempt! 0))
+    result-fut))
+
 (.addMethod action/execute :http-request
             (with-meta
               (fn [{:keys [req callback-event]} env]
-                (let [cell-in-chan (or (:cell-in-chan env) (:in-chan env))
-                      retry-policy (:retry-policy req)
-                      clean-req (dissoc req :retry-policy)
-                      req-with-defaults (merge {:connection-timeout 30000
-                                                :timeout 120000}
-                                               clean-req
-                                               {:async? true})
-                      attempt-timeout-ms (long (or (:timeout req-with-defaults) 120000))]
-                  (letfn [(deliver-failure! [failure-map exhausted?]
-                            (let [payload (cond-> (dissoc failure-map :headers :timed-out?)
-                                            exhausted? (assoc :exhausted? true))]
-                              (async/put! cell-in-chan [callback-event payload])))
-                          (handle-failure! [attempt failure-map]
-                            (if retry-policy
-                              (let [plan (openrouter/plan-retry retry-policy attempt failure-map)]
-                                (if (:retry? plan)
-                                  (async/go
-                                    (<! (async/timeout (:delay-ms plan)))
-                                    (dispatch-attempt! (:next-attempt plan)))
-                                  (deliver-failure! failure-map (:exhausted? plan))))
-                              (deliver-failure! failure-map false)))
-                          (dispatch-attempt! [attempt]
-                            (-> (.orTimeout (hc/request req-with-defaults)
-                                            attempt-timeout-ms
-                                            java.util.concurrent.TimeUnit/MILLISECONDS)
-                                (.thenAccept
-                                 (reify java.util.function.Consumer
-                                   (accept [_ resp]
-                                     (let [status (:status resp)
-                                           body (maybe-parse-json-body resp)
-                                           envelope {:status status
-                                                     :headers (:headers resp)
-                                                     :body body}]
-                                       (if (and retry-policy (openrouter/retryable-failure? envelope))
-                                         (handle-failure! attempt (assoc envelope :error true))
-                                         (async/put! cell-in-chan
-                                                     [callback-event {:response {:status status :body body}}]))))))
-                                (.exceptionally
-                                 (reify java.util.function.Function
-                                   (apply [_ ex]
-                                     (handle-failure! attempt (exception->failure-map ex))
-                                     nil)))))]
-                    (dispatch-attempt! 0))))
+                (let [cell-in-chan (or (:cell-in-chan env) (:in-chan env))]
+                  (.thenAccept
+                   (execute-http-async req)
+                   (reify java.util.function.Consumer
+                     (accept [_ res]
+                       (if (:ok? res)
+                         (async/put! cell-in-chan
+                                     [callback-event {:response {:status (:status res)
+                                                                 :body (:body res)}}])
+                         (let [payload (cond-> (dissoc (:failure res) :headers :timed-out?)
+                                         (:exhausted? res) (assoc :exhausted? true))]
+                           (async/put! cell-in-chan [callback-event payload]))))))))
               {:doc "HTTP-request: async HTTP call via hato. Params: :req (hato request map with :url, :method, optional :headers, :body, :timeout, :retry-policy), :callback-event (keyword — the event type to emit with the response). JSON response bodies are automatically parsed into EDN based on content-type headers. When :retry-policy is supplied, transient 408/429/5xx/timeout errors retry up to :max-retries (hard-capped) with exponential backoff and fail closed on exhaustion. Example: {:type :http-request :req {:url \"https://api.example.com/data\" :method :get} :callback-event :api-response}"}))
 
 (.addMethod action/execute :ipc-request
