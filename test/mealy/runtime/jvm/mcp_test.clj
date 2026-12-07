@@ -33,39 +33,42 @@
           (with-redefs [hc/request
                         (fn [req]
                           (let [body-map (json/parse-string (:body req) true)
-                                n (swap! turn inc)]
-                            (case n
-                              1 (do
-                                  (is (= 2 (count (:tools body-map))))
-                                  {:status 200
-                                   :headers {"content-type" "application/json"}
-                                   :body (json/generate-string
-                                          {:status "completed"
-                                           :output [{:type "function_call"
-                                                     :call_id "call_send_1"
-                                                     :name "bitecho_send"
-                                                     :arguments "{\"text\":\"hello-from-mcp\"}"}]
-                                           :usage {:input_tokens 20 :output_tokens 10 :total_tokens 30}})})
-                              2 (do
-                                  (is (some #(= "function_call_output" (:type %)) (:input body-map)))
-                                  {:status 200
-                                   :headers {"content-type" "application/json"}
-                                   :body (json/generate-string
-                                          {:status "completed"
-                                           :output [{:type "function_call"
-                                                     :call_id "call_inbox_2"
-                                                     :name "bitecho_inbox"
-                                                     :arguments "{\"peek\":true}"}]
-                                           :usage {:input_tokens 25 :output_tokens 10 :total_tokens 35}})})
-                              3 {:status 200
-                                 :headers {"content-type" "application/json"}
-                                 :body (json/generate-string
-                                        {:status "completed"
-                                         :output [{:type "message"
-                                                   :role "assistant"
-                                                   :content [{:type "output_text"
-                                                              :text "Sent hello-from-mcp and verified inbox."}]}]
-                                         :usage {:input_tokens 30 :output_tokens 12 :total_tokens 42}})})))]
+                                n (swap! turn inc)
+                                resp (case n
+                                       1 (do
+                                           (is (= 2 (count (:tools body-map))))
+                                           {:status 200
+                                            :headers {"content-type" "application/json"}
+                                            :body (json/generate-string
+                                                   {:status "completed"
+                                                    :output [{:type "function_call"
+                                                              :call_id "call_send_1"
+                                                              :name "bitecho_send"
+                                                              :arguments "{\"text\":\"hello-from-mcp\"}"}]
+                                                    :usage {:input_tokens 20 :output_tokens 10 :total_tokens 30}})})
+                                       2 (do
+                                           (is (some #(= "function_call_output" (:type %)) (:input body-map)))
+                                           {:status 200
+                                            :headers {"content-type" "application/json"}
+                                            :body (json/generate-string
+                                                   {:status "completed"
+                                                    :output [{:type "function_call"
+                                                              :call_id "call_inbox_2"
+                                                              :name "bitecho_inbox"
+                                                              :arguments "{\"peek\":true}"}]
+                                                    :usage {:input_tokens 25 :output_tokens 10 :total_tokens 35}})})
+                                       3 {:status 200
+                                          :headers {"content-type" "application/json"}
+                                          :body (json/generate-string
+                                                 {:status "completed"
+                                                  :output [{:type "message"
+                                                            :role "assistant"
+                                                            :content [{:type "output_text"
+                                                                       :text "Sent hello-from-mcp and verified inbox."}]}]
+                                                  :usage {:input_tokens 30 :output_tokens 12 :total_tokens 42}})})]
+                            (if (:async? req)
+                              (java.util.concurrent.CompletableFuture/completedFuture resp)
+                              resp)))]
             (let [res (runtime-mcp/run-openrouter-mcp-loop!
                        {:api-key "sk-test-mcp"
                         :model "openrouter/free"
@@ -85,16 +88,19 @@
                   {:command ["node" "-e" mock-mcp-node-script]})]
       (try
         (with-redefs [hc/request
-                      (fn [_]
-                        {:status 200
-                         :headers {"content-type" "application/json"}
-                         :body (json/generate-string
-                                {:status "completed"
-                                 :output [{:type "function_call"
-                                           :call_id "call_loop"
-                                           :name "bitecho_inbox"
-                                           :arguments "{\"peek\":true}"}]
-                                 :usage {:total_tokens 10}})})]
+                      (fn [req]
+                        (let [resp {:status 200
+                                    :headers {"content-type" "application/json"}
+                                    :body (json/generate-string
+                                           {:status "completed"
+                                            :output [{:type "function_call"
+                                                      :call_id "call_loop"
+                                                      :name "bitecho_inbox"
+                                                      :arguments "{\"peek\":true}"}]
+                                            :usage {:total_tokens 10}})}]
+                          (if (:async? req)
+                            (java.util.concurrent.CompletableFuture/completedFuture resp)
+                            resp)))]
           (let [res (runtime-mcp/run-openrouter-mcp-loop!
                      {:api-key "sk-test-mcp"
                       :mcp-client client
@@ -102,5 +108,27 @@
                       :max-turns 2})]
             (is (false? (:ok? res)))
             (is (true? (:exhausted? res)))))
+        (finally
+          ((:stop! client))))))
+
+  (testing "Stalled OpenRouter response body hits hard timeout-ms, retries bounded, and fails closed"
+    (let [client (runtime-mcp/start-mcp-client!
+                  {:command ["node" "-e" mock-mcp-node-script]})
+          attempts (atom 0)]
+      (try
+        (with-redefs [hc/request
+                      (fn [req]
+                        (swap! attempts inc)
+                        (is (true? (:async? req)))
+                        ;; Uncompleted CompletableFuture simulates stalled gzip stream
+                        (java.util.concurrent.CompletableFuture.))]
+          (let [res (runtime-mcp/run-openrouter-mcp-loop!
+                     {:api-key "sk-test-mcp"
+                      :mcp-client client
+                      :messages [{:role "user" :content "hello"}]
+                      :timeout-ms 30
+                      :retry-policy {:max-retries 1 :base-backoff-ms 5 :max-backoff-ms 20}})]
+            (is (= 2 @attempts))
+            (is (false? (:ok? res)))))
         (finally
           ((:stop! client)))))))
