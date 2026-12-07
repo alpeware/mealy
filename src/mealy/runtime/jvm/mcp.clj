@@ -9,7 +9,7 @@
   (:import (java.io BufferedReader BufferedWriter File InputStreamReader OutputStreamWriter)
            (java.net SocketTimeoutException)
            (java.net.http HttpTimeoutException)
-           (java.util.concurrent TimeUnit)))
+           (java.util.concurrent ExecutionException TimeUnit TimeoutException)))
 
 (defn- read-matching-jsonrpc-line
   "Reads lines from `reader` until a JSON-RPC response matching `expected-id` arrives (ignoring notifications)."
@@ -122,12 +122,15 @@
 (defn- execute-openrouter-with-retries!
   [req]
   (let [retry-policy (:retry-policy req)
+        timeout-ms (long (or (:timeout req) openrouter/default-timeout-ms))
         clean-req (-> req
                       (dissoc :retry-policy)
-                      (assoc :throw-exceptions? false))]
+                      (assoc :throw-exceptions? false
+                             :async? true))]
     (loop [attempt 0]
       (let [outcome (try
-                      (let [resp (hc/request clean-req)
+                      (let [fut (.orTimeout (hc/request clean-req) timeout-ms TimeUnit/MILLISECONDS)
+                            resp (.get fut)
                             status (:status resp)
                             body (maybe-parse-json-body resp)
                             env {:status status :headers (:headers resp) :body body}]
@@ -136,11 +139,20 @@
                           {:failure (assoc env :error true)}
                           {:success env}))
                       (catch Exception e
-                        (let [cause (or (.getCause e) e)]
+                        (let [cause (if (instance? ExecutionException e)
+                                      (or (.getCause e) e)
+                                      e)
+                              cause (if (instance? java.util.concurrent.CompletionException cause)
+                                      (or (.getCause cause) cause)
+                                      cause)
+                              timed-out? (or (instance? TimeoutException cause)
+                                             (instance? SocketTimeoutException cause)
+                                             (instance? HttpTimeoutException cause))]
                           {:failure {:error true
-                                     :reason (.getMessage cause)
-                                     :timed-out? (or (instance? SocketTimeoutException cause)
-                                                     (instance? HttpTimeoutException cause))}})))]
+                                     :reason (or (.getMessage cause)
+                                                 (when timed-out? "OpenRouter request timed out")
+                                                 (.getName (class cause)))
+                                     :timed-out? timed-out?}})))]
         (if-let [ok-env (:success outcome)]
           (openrouter/parse-response ok-env)
           (let [plan (openrouter/plan-retry retry-policy attempt (:failure outcome))]

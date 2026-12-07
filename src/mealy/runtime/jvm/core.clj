@@ -57,7 +57,10 @@
   [ex]
   (let [cause (if (instance? java.util.concurrent.CompletionException ex)
                 (.getCause ex)
-                ex)]
+                ex)
+        timed-out? (or (instance? java.util.concurrent.TimeoutException cause)
+                       (instance? java.net.SocketTimeoutException cause)
+                       (instance? java.net.http.HttpTimeoutException cause))]
     (if (instance? clojure.lang.ExceptionInfo cause)
       (let [resp (ex-data cause)
             body (maybe-parse-json-body resp)]
@@ -66,9 +69,9 @@
          :headers (:headers resp)
          :body body})
       {:error true
-       :reason (.getMessage cause)
-       :timed-out? (or (instance? java.net.SocketTimeoutException cause)
-                       (instance? java.net.http.HttpTimeoutException cause))})))
+       :reason (or (.getMessage cause)
+                   (when timed-out? "HTTP request timed out"))
+       :timed-out? timed-out?})))
 
 (.addMethod action/execute :http-request
             (with-meta
@@ -79,7 +82,8 @@
                       req-with-defaults (merge {:connection-timeout 30000
                                                 :timeout 120000}
                                                clean-req
-                                               {:async? true})]
+                                               {:async? true})
+                      attempt-timeout-ms (long (or (:timeout req-with-defaults) 120000))]
                   (letfn [(deliver-failure! [failure-map exhausted?]
                             (let [payload (cond-> (dissoc failure-map :headers :timed-out?)
                                             exhausted? (assoc :exhausted? true))]
@@ -94,7 +98,9 @@
                                   (deliver-failure! failure-map (:exhausted? plan))))
                               (deliver-failure! failure-map false)))
                           (dispatch-attempt! [attempt]
-                            (-> (hc/request req-with-defaults)
+                            (-> (.orTimeout (hc/request req-with-defaults)
+                                            attempt-timeout-ms
+                                            java.util.concurrent.TimeUnit/MILLISECONDS)
                                 (.thenAccept
                                  (reify java.util.function.Consumer
                                    (accept [_ resp]
