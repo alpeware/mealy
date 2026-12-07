@@ -131,4 +131,71 @@
             (is (= 2 @attempts))
             (is (false? (:ok? res)))))
         (finally
+          ((:stop! client))))))
+
+  (testing "Hung MCP initialize fails closed within :tool-timeout-ms instead of hanging forever (L1)"
+    (let [hung-init-script "setTimeout(()=>{}, 60000);"
+          t0 (System/currentTimeMillis)]
+      (is (thrown-with-msg?
+           clojure.lang.ExceptionInfo
+           #"MCP initialize failed"
+           (runtime-mcp/start-mcp-client!
+            {:command ["node" "-e" hung-init-script]
+             :tool-timeout-ms 80})))
+      (is (< (- (System/currentTimeMillis) t0) 3000))))
+
+  (testing "Hung MCP tools/call times out cleanly within :tool-timeout-ms so loop stays bounded (L1/L3)"
+    (let [hung-tool-script
+          (str
+           "const rl = require('readline').createInterface({input: process.stdin, terminal: false});"
+           "rl.on('line', (line) => {"
+           "  if (!line.trim()) return;"
+           "  const req = JSON.parse(line);"
+           "  if (req.method === 'initialize') {"
+           "    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{protocolVersion:'2024-11-05',serverInfo:{name:'hung-tool',version:'0.1.0'}}}) + '\\n');"
+           "  } else if (req.method === 'tools/list') {"
+           "    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{tools:[{name:'bitecho_send',description:'Send',inputSchema:{type:'object',properties:{text:{type:'string'}}}}]}}) + '\\n');"
+           "  }"
+           "});")
+          client (runtime-mcp/start-mcp-client!
+                  {:command ["node" "-e" hung-tool-script]
+                   :tool-timeout-ms 80})]
+      (try
+        (let [turn (atom 0)
+              t0 (System/currentTimeMillis)]
+          (with-redefs [hc/request
+                        (fn [_req]
+                          (let [n (swap! turn inc)
+                                resp (if (= 1 n)
+                                       {:status 200
+                                        :headers {"content-type" "application/json"}
+                                        :body (json/generate-string
+                                               {:status "completed"
+                                                :output [{:type "function_call"
+                                                          :call_id "call_hung_1"
+                                                          :name "bitecho_send"
+                                                          :arguments "{\"text\":\"hi\"}"}]
+                                                :usage {:total_tokens 10}})}
+                                       {:status 200
+                                        :headers {"content-type" "application/json"}
+                                        :body (json/generate-string
+                                               {:status "completed"
+                                                :output [{:type "message"
+                                                          :role "assistant"
+                                                          :content [{:type "output_text"
+                                                                     :text "Recovered after tool timeout."}]}]
+                                                :usage {:total_tokens 15}})})]
+                            (java.util.concurrent.CompletableFuture/completedFuture resp)))]
+            (let [res (runtime-mcp/run-openrouter-mcp-loop!
+                       {:api-key "sk-test-mcp"
+                        :mcp-client client
+                        :messages [{:role "user" :content "send"}]
+                        :timeout-ms "bad-timeout"
+                        :max-turns 4})]
+              (is (true? (:ok? res)))
+              (is (= "Recovered after tool timeout." (:response res)))
+              (is (true? (get-in res [:tool-calls-executed 0 :error])))
+              (is (re-find #"timed out" (get-in res [:tool-calls-executed 0 :output])))
+              (is (< (- (System/currentTimeMillis) t0) 3000)))))
+        (finally
           ((:stop! client)))))))
