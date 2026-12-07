@@ -188,4 +188,60 @@
                           3 java.util.concurrent.TimeUnit/SECONDS)]
             (is (= 2 @attempts))
             (is (true? (:ok? res)))
-            (is (= {:ok true} (:body res)))))))))
+            (is (= {:ok true} (:body res)))))))
+
+    (testing "non-2xx with :throw-exceptions? false fails closed via execute-http-async and :http-request (N-L1)"
+      (let [res (.get (with-redefs [hc/request (fn [_]
+                                                 (java.util.concurrent.CompletableFuture/completedFuture
+                                                  {:status 404
+                                                   :headers {"content-type" "application/json"}
+                                                   :body "{\"error\":\"not-found\"}"}))]
+                        (core/execute-http-async
+                         {:url "https://example.com/missing"
+                          :method :get
+                          :throw-exceptions? false}))
+                      3 java.util.concurrent.TimeUnit/SECONDS)]
+        (is (false? (:ok? res)))
+        (is (false? (:exhausted? res)))
+        (is (= {:error true
+                :status 404
+                :headers {"content-type" "application/json"}
+                :body {:error "not-found"}}
+               (:failure res))))
+      (let [dir (temp-dir)
+            event-store (store/->JVMEventStore {:dir-path (.getAbsolutePath dir)})
+            event-bus (bus/make-bus)
+            out-chan (async/chan 10)
+            cell-in-chan (async/chan 10)]
+        (with-redefs [hc/request (fn [_]
+                                   (java.util.concurrent.CompletableFuture/completedFuture
+                                    {:status 404
+                                     :headers {"content-type" "application/json"}
+                                     :body "{\"error\":\"missing\"}"}))]
+          (let [_node (core/start-node event-store event-bus :non2xx-fail-closed-node {} (async/chan) out-chan {:workers 1 :cell-in-chan cell-in-chan})]
+            (async/>!! out-chan {:type :http-request
+                                 :req {:url "https://example.com/missing"
+                                       :method :get
+                                       :throw-exceptions? false}
+                                 :callback-event :non2xx-res})
+            (let [[val port] (async/alts!! [cell-in-chan (async/timeout 2000)])]
+              (is (= port cell-in-chan))
+              (is (= [:non2xx-res {:error true :status 404 :body {:error "missing"}}] val)))))))
+
+    (testing "400 with :retry-policy fails closed in 1 attempt without retrying (N-L1)"
+      (let [attempts (atom 0)
+            res (.get (with-redefs [hc/request (fn [_]
+                                                 (swap! attempts inc)
+                                                 (java.util.concurrent.CompletableFuture/completedFuture
+                                                  {:status 400
+                                                   :headers {"content-type" "application/json"}
+                                                   :body "{\"error\":{\"message\":\"bad\"}}"}))]
+                        (core/execute-http-async
+                         {:url "https://openrouter.ai/api/v1/responses"
+                          :method :post
+                          :retry-policy {:max-retries 2 :base-backoff-ms 5 :max-backoff-ms 20}}))
+                      3 java.util.concurrent.TimeUnit/SECONDS)]
+        (is (= 1 @attempts))
+        (is (false? (:ok? res)))
+        (is (false? (:exhausted? res)))
+        (is (= 400 (get-in res [:failure :status])))))))

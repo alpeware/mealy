@@ -159,7 +159,7 @@
            "});")
           client (runtime-mcp/start-mcp-client!
                   {:command ["node" "-e" hung-tool-script]
-                   :tool-timeout-ms 80})]
+                   :tool-timeout-ms 1500})]
       (try
         (let [turn (atom 0)
               t0 (System/currentTimeMillis)]
@@ -191,6 +191,7 @@
                         :mcp-client client
                         :messages [{:role "user" :content "send"}]
                         :timeout-ms "bad-timeout"
+                        :tool-timeout-ms 80
                         :max-turns 4})]
               (is (true? (:ok? res)))
               (is (= "Recovered after tool timeout." (:response res)))

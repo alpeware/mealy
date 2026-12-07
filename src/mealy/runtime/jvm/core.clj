@@ -86,7 +86,10 @@
 
 (defn execute-http-async
   "Executes an HTTP request asynchronously via `hato.client/request` with hard `.orTimeout` enforcement
+   (defaulting to `openrouter/default-timeout-ms`, 30000 ms, when `:timeout` is missing/invalid)
    and bounded `core.async` exponential-backoff retries when `:retry-policy` is supplied.
+   Non-2xx responses fail closed (`{:ok? false :failure {:error true :status ...}}`) whenever
+   `:retry-policy` is set or `:throw-exceptions? false` is passed.
    Returns a `CompletableFuture` resolving to `{:ok? true :status ... :headers ... :body ...}`
    or `{:ok? false :failure <failure-map> :exhausted? <bool>}`."
   [req]
@@ -157,7 +160,7 @@
                          (let [payload (cond-> (dissoc (:failure res) :headers :timed-out?)
                                          (:exhausted? res) (assoc :exhausted? true))]
                            (async/put! cell-in-chan [callback-event payload]))))))))
-              {:doc "HTTP-request: async HTTP call via hato. Params: :req (hato request map with :url, :method, optional :headers, :body, :timeout, :retry-policy), :callback-event (keyword — the event type to emit with the response). JSON response bodies are automatically parsed into EDN based on content-type headers. When :retry-policy is supplied, transient 408/429/5xx/timeout errors retry up to :max-retries (hard-capped) with exponential backoff and fail closed on exhaustion. Example: {:type :http-request :req {:url \"https://api.example.com/data\" :method :get} :callback-event :api-response}"}))
+              {:doc "HTTP-request: async HTTP call via hato. Params: :req (hato request map with :url, :method, optional :headers, :body, :timeout [default 30000ms], :throw-exceptions?, :retry-policy), :callback-event (keyword — the event type to emit with the response). JSON response bodies are automatically parsed into EDN based on content-type headers. Non-2xx responses fail closed as `{:error true :status ...}` when :retry-policy or `:throw-exceptions? false` is supplied; when :retry-policy is supplied, transient 408/429/5xx/timeout errors retry up to :max-retries (hard-capped) with exponential backoff and emit `:exhausted? true` on exhaustion. Example: {:type :http-request :req {:url \"https://api.example.com/data\" :method :get} :callback-event :api-response}"}))
 
 (.addMethod action/execute :ipc-request
             (with-meta
