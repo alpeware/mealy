@@ -129,9 +129,17 @@
     (let [body {:choices [{:index 0
                            :message {:role "assistant" :content "Compat reply"}}]
                 :usage {:total_tokens 15}}
-          parsed (openrouter/parse-response {:status 200 :body body})]
+          list-body {:choices [{:index 0
+                                :message {:role "assistant"
+                                          :content [{:type "text" :text "Compat "}
+                                                    {:type "text" :text "parts"}]}}]
+                     :usage {:total_tokens 18}}
+          parsed (openrouter/parse-response {:status 200 :body body})
+          parsed-list (openrouter/parse-response {:status 200 :body list-body})]
       (is (= "Compat reply" (:response parsed)))
-      (is (= 15 (:tokens parsed)))))
+      (is (= 15 (:tokens parsed)))
+      (is (= "Compat parts" (:response parsed-list)))
+      (is (= 18 (:tokens parsed-list)))))
 
   (testing "Rate-limit 429 from HTTP status or hato error envelope triggers 60000ms backoff"
     (let [body {:error {:message "Rate limit exceeded: free-models-per-min" :code 429}}
@@ -193,22 +201,32 @@
                                                      :retry-policy {:max-retries raw-retries
                                                                     :base-backoff-ms base-ms
                                                                     :max-backoff-ms max-ms}})
-                      rp (:retry-policy req)]
+                      rp (:retry-policy req)
+                      safe-non-numeric (openrouter/build-request api-key nil "ping"
+                                                                 {:retry-policy {:max-retries "bad"
+                                                                                 :base-backoff-ms :bad
+                                                                                 :max-backoff-ms "bad"}})]
                   (and (= 15000 (:timeout req))
                        (<= 0 (:max-retries rp) 5)
-                       (>= (:max-backoff-ms rp) (:base-backoff-ms rp))))))
+                       (>= (:max-backoff-ms rp) (:base-backoff-ms rp))
+                       (= openrouter/default-retry-policy (:retry-policy safe-non-numeric))))))
 
 #_{:clj-kondo/ignore [:missing-docstring]}
 (defspec retryable-failure-classification-test
   100
   (prop/for-all [retry-status (gen/elements [408 429 500 502 503 504])
-                 fatal-status (gen/elements [400 401 403 404 422])]
+                 fatal-status (gen/elements [400 401 403 404 422])
+                 fatal-reason (gen/elements ["UnknownHostException: bad.invalid"
+                                             "SSLHandshakeException: certificate verify failed"
+                                             "PKIX path building failed"
+                                             "MalformedURLException: no protocol"])]
                 (and (true? (openrouter/retryable-failure? {:error true :status retry-status}))
                      (true? (openrouter/retryable-failure? {:status retry-status :body {:error {:message "busy"}}}))
                      (true? (openrouter/retryable-failure? {:error true :timed-out? true :reason "Request timed out"}))
                      (true? (openrouter/retryable-failure? {:error true :reason "Connection reset"}))
                      (false? (openrouter/retryable-failure? {:error true :status fatal-status :body {:error {:message "bad request"}}}))
-                     (false? (openrouter/retryable-failure? {:status fatal-status :body {:error {:message "invalid key"}}})))))
+                     (false? (openrouter/retryable-failure? {:status fatal-status :body {:error {:message "invalid key"}}}))
+                     (false? (openrouter/retryable-failure? {:error true :reason fatal-reason})))))
 
 #_{:clj-kondo/ignore [:missing-docstring]}
 (defspec plan-retry-bounded-backoff-and-fail-closed-test
