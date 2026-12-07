@@ -8,6 +8,7 @@
             [mealy.intelligence.adapters.gemini :as gemini]
             [mealy.intelligence.adapters.hatch :as hatch]
             [mealy.intelligence.adapters.llama :as llama]
+            [mealy.intelligence.adapters.openrouter :as openrouter]
             [mealy.intelligence.core :as intel]))
 
 (defn- now-ms []
@@ -43,7 +44,14 @@
                                  :gemini [:http-request (gemini/build-request api-key model messages)]
                                  :llama [:http-request (llama/build-request url model messages)]
                                  :hatch [:ipc-request (hatch/build-request socket-path slug messages)]
-                                 :agy [:agy-turn (agy/build-request messages provider)])
+                                 :agy [:agy-turn (agy/build-request messages provider)]
+                                 :openrouter [:http-request (openrouter/build-request
+                                                             api-key model messages
+                                                             {:url url
+                                                              :referer (:referer provider)
+                                                              :title (:title provider)
+                                                              :instructions (:instructions provider)
+                                                              :max-output-tokens (:max-output-tokens provider)})])
              ;; Store routing context so response handlers can reroute on failure
              new-state (-> state
                            (assoc-in [:memory :active-provider] best-provider-id)
@@ -106,6 +114,7 @@
       :llama (llama/parse-response response-data)
       :hatch (hatch/parse-response response-data)
       :agy (agy/parse-response response-data)
+      :openrouter (openrouter/parse-response response-data)
       ;; Fallback: provider unknown (race condition). Try Gemini format first,
       ;; since it's the most structured. If that fails, use raw body.
       (if (:error response-data)
