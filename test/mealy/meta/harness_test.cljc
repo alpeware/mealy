@@ -22,7 +22,7 @@
   (gen/elements [:agy :fx :omp :amp :pi :opencode :openclaw :hermes-agent :mock]))
 
 (def ^:private gen-consent-scope
-  (gen/elements [:subnet :public]))
+  (gen/elements [:scenario-only :subnet-only :public]))
 
 (defspec ^{:doc "Property: Trace collection is strictly gated on :capability/traces consent (consent = capability, never implicit). Without :capability/traces, zero events are retained and every drop is counted in :diagnostics."}
   prop-consent-is-strictly-capability-gated 100
@@ -140,3 +140,24 @@
       (is (some #{"--target-cid"} bounty-args))
       (is (some #{"abc123"} bounty-args))
       (is (some #{"--min-balance"} bounty-args)))))
+
+(deftest test-review-polish-guards
+  (testing "Non-numeric :max-steps fails closed with :invalid-max-steps instead of throwing"
+    (let [res (meta-harness/validate-scenario-config {:harness :mock
+                                                      :initial-prompt "hi"
+                                                      :model "gemini-4-hydrogen"
+                                                      :fix-point-predicate (constantly true)
+                                                      :max-steps "5"})]
+      (is (false? (:ok? res)))
+      (is (= :invalid-max-steps (:error res)))))
+  (testing "Legacy :subnet normalizes to :subnet-only (HIVE-BIP-004 alignment)"
+    (is (= :subnet-only (meta-harness/consent-scope {:capabilities #{{:id :capability/traces :scope :subnet}}}))))
+  (testing "2-arity verify-trace-chain? rejects truncated prefixes against expected head-hash"
+    (let [s0 (meta-harness/init-trace-session {:agent-id "a" :capabilities #{:capability/traces}}
+                                              {:scenario-id "s" :harness :mock :model "m"})
+          s2 (-> s0
+                 (meta-harness/record-trace-event {:kind :input :payload {:n 1} :ts-ms 1})
+                 (meta-harness/record-trace-event {:kind :output :payload {:n 2} :ts-ms 2}))
+          fin (meta-harness/finalize-trace-session s2 :passed {:ok true})]
+      (is (true? (meta-harness/verify-trace-chain? (:events fin) (:head-hash fin))))
+      (is (false? (meta-harness/verify-trace-chain? (subvec (:events fin) 0 1) (:head-hash fin)))))))

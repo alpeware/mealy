@@ -54,12 +54,14 @@
   (boolean (find-trace-capability agent-profile)))
 
 (defn consent-scope
-  "Returns the consented publication scope (`:subnet` or `:public`) when
-   `:capability/traces` is present, or `nil` when not consented."
+  "Returns the normalized consented publication scope (`:scenario-only`, `:subnet-only`, or `:public`)
+   when `:capability/traces` is present (normalizing legacy `:subnet` -> `:subnet-only`), or `nil`
+   when not consented."
   [agent-profile]
   (when-let [cap (find-trace-capability agent-profile)]
-    (let [sc (:scope cap :subnet)]
-      (if (contains? #{:subnet :public} sc) sc :subnet))))
+    (let [raw (:scope cap :subnet-only)
+          sc (if (= :subnet raw) :subnet-only raw)]
+      (if (contains? #{:scenario-only :subnet-only :public} sc) sc :subnet-only))))
 
 ;; =============================================================================
 ;; 2. Scenario Configuration Validation
@@ -73,7 +75,7 @@
         prompt (:initial-prompt cfg)
         model (:model cfg)
         pred (:fix-point-predicate cfg)
-        max-steps (long (or (:max-steps cfg) 1))]
+        raw-max (if (contains? cfg :max-steps) (:max-steps cfg) 1)]
     (cond
       (not (map? cfg))
       {:ok? false :error :invalid-scenario-config
@@ -95,14 +97,14 @@
       {:ok? false :error :missing-fix-point-predicate
        :diagnose {:effect :diagnose :reason :missing-fix-point-predicate}}
 
-      (not (pos? max-steps))
+      (or (not (integer? raw-max)) (not (pos? (long raw-max))))
       {:ok? false :error :invalid-max-steps
-       :diagnose {:effect :diagnose :reason :invalid-max-steps :max-steps max-steps}}
+       :diagnose {:effect :diagnose :reason :invalid-max-steps :max-steps raw-max}}
 
       :else
       {:ok? true
        :config (assoc cfg
-                      :max-steps max-steps
+                      :max-steps (long raw-max)
                       :workspace-path (or (:workspace-path cfg) "/workspace"))})))
 
 ;; =============================================================================
@@ -146,15 +148,15 @@
 
         :opencode
         {:ok? true :harness :opencode :mode :cli :workspace-path ws
-         :argv ["opencode" "run" "--model" m p] :stdin nil}
+         :argv ["opencode" "run" "--standalone" "--auto" "--model" m p] :stdin nil}
 
         :openclaw
         {:ok? true :harness :openclaw :mode :cli :workspace-path ws
-         :argv ["openclaw" "agent" "--model" m "--prompt" p] :stdin nil}
+         :argv ["openclaw" "agent" "--local" "--model" m "--message" p] :stdin nil}
 
         :hermes-agent
         {:ok? true :harness :hermes-agent :mode :cli :workspace-path ws
-         :argv ["hermes" "run" "--model" m "--prompt" p] :stdin nil}))))
+         :argv ["hermes" "chat" "--oneshot" "--yolo" "-m" m "-q" p] :stdin nil}))))
 
 ;; =============================================================================
 ;; 4. Pure Consent-Gated Hash-Chained Trace Collector
@@ -227,23 +229,29 @@
 
 (defn verify-trace-chain?
   "Verifies that every event in `events` has contiguous 1-based `:seq` and an unbroken
-   SHA-256 `:prev-hash` -> `:hash` chain starting from `genesis-prev-hash`."
-  [events]
-  (loop [rem-events (seq events)
-         expected-seq 1
-         expected-prev genesis-prev-hash]
-    (if-not rem-events
-      true
-      (let [ev (first rem-events)
-            recomputed (compute-event-hash expected-prev expected-seq
-                                           (:kind ev) (:ts-ms ev)
-                                           (:harness ev) (:model ev)
-                                           (:payload ev))]
-        (if (and (= expected-seq (:seq ev))
-                 (= expected-prev (:prev-hash ev))
-                 (= recomputed (:hash ev)))
-          (recur (next rem-events) (inc expected-seq) (:hash ev))
-          false)))))
+   SHA-256 `:prev-hash` -> `:hash` chain starting from `genesis-prev-hash`.
+   With 2-arity `[events expected-head-hash]`, also verifies the final event's `:hash`
+   matches `expected-head-hash` (rejecting truncated prefixes)."
+  ([events]
+   (verify-trace-chain? events nil))
+  ([events expected-head-hash]
+   (loop [rem-events (seq events)
+          expected-seq 1
+          expected-prev genesis-prev-hash]
+     (if-not rem-events
+       (if expected-head-hash
+         (= expected-head-hash expected-prev)
+         true)
+       (let [ev (first rem-events)
+             recomputed (compute-event-hash expected-prev expected-seq
+                                            (:kind ev) (:ts-ms ev)
+                                            (:harness ev) (:model ev)
+                                            (:payload ev))]
+         (if (and (= expected-seq (:seq ev))
+                  (= expected-prev (:prev-hash ev))
+                  (= recomputed (:hash ev)))
+           (recur (next rem-events) (inc expected-seq) (:hash ev))
+           false))))))
 
 (defn finalize-trace-session
   "Finalizes a trace session with `:outcome` (`:passed` or `:no-fix-point`) and `:deliverable`."
