@@ -187,7 +187,16 @@
        (cond-> ["broadcast" "--subnet-id" (get m "subnet_id") "--message" (get m "message")]
          (contains? m "min_balance") (into ["--min-balance" (str (get m "min_balance"))]))
 
-       [verb]))))
+       (reduce
+        (fn [acc [k v]]
+          (let [flag (str "--" (str/replace (str k) "_" "-"))]
+            (cond
+              (or (= k "cmd") (nil? v) (false? v)) acc
+              (true? v) (conj acc flag)
+              (or (map? v) (coll? v)) (into acc [flag (encode-json v)])
+              :else (into acc [flag (str v)]))))
+        [verb]
+        (sort-by first m))))))
 
 ;; =============================================================================
 ;; 3. Budget Floor Pre-Transition Guard (--min-balance / A-D26-4)
