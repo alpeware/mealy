@@ -128,7 +128,7 @@
 
         :agy
         {:ok? true :harness :agy :mode :cli :workspace-path ws
-         :argv ["agy" "-p" "--output-format" "json" "--model" m p] :stdin nil}
+         :argv ["agy" "--output-format" "stream-json" "--model" m (str "-p=" p)] :stdin nil}
 
         :fx
         {:ok? true :harness :fx :mode :cli :workspace-path ws

@@ -11,7 +11,8 @@
             [clojure.test.check.properties :as prop]
             [mealy.agent.core :as agent-core]
             [mealy.intelligence.adapters.agy :as agy]
-            [mealy.intelligence.llm :as llm]))
+            [mealy.intelligence.llm :as llm]
+            [mealy.meta.harness :as meta-harness]))
 
 (def gen-supported-model
   "Generator selecting from agy/supported-agy-models."
@@ -178,3 +179,108 @@
       (is (= 2 (:total-turns summary)))
       (is (= 50 (:total-prompt-tokens summary)))
       (is (= 12 (:total-new-tokens summary))))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec fold-stream-events-extracts-thinking-and-cache-tokens
+  50
+  (prop/for-all [in-toks (gen/choose 10 20000)
+                 out-toks (gen/choose 10 8000)
+                 think-toks (gen/choose 1 6000)
+                 cache-toks (gen/choose 0 50000)
+                 think-key (gen/elements [:thinking_tokens :reasoning_tokens :reasoningTokens])
+                 cache-key (gen/elements [:cache_read_tokens :cache_read_input_tokens :cached_tokens])
+                 reply-text (gen/not-empty gen/string-alphanumeric)]
+                (let [step-ev {:event "step_update"
+                               :step_update {:step_index 1
+                                             :step_type "agent_response"
+                                             :state "DONE"
+                                             :usage {:input_tokens 50
+                                                     :output_tokens 20
+                                                     think-key think-toks
+                                                     cache-key cache-toks}}}
+                      result-auth {:event "result"
+                                   :result {:status "SUCCESS"
+                                            :response reply-text
+                                            :num_turns 2
+                                            :duration_seconds 4.25
+                                            :usage {:input_tokens in-toks
+                                                    :output_tokens out-toks
+                                                    think-key think-toks
+                                                    cache-key cache-toks
+                                                    :total_tokens (+ in-toks out-toks)}}}
+                      result-fallback {:event "result"
+                                       :result {:status "SUCCESS"
+                                                :response reply-text
+                                                :usage {:input_tokens in-toks
+                                                        :output_tokens out-toks
+                                                        :total_tokens (+ in-toks out-toks)}}}
+                      folded-auth (agy/fold-stream-events [step-ev result-auth])
+                      folded-fb (agy/fold-stream-events [step-ev result-fallback])]
+                  (and (= think-toks (:thinking-tokens folded-auth))
+                       (= cache-toks (:cache-read-tokens folded-auth))
+                       (= 2 (:num-turns folded-auth))
+                       (= 4250 (:duration-ms folded-auth))
+                       (= think-toks (:thinking-tokens folded-fb))
+                       (= cache-toks (:cache-read-tokens folded-fb))))))
+
+#_{:clj-kondo/ignore [:missing-docstring]}
+(defspec fold-stream-events-dedups-step-index-and-emits-scrubbed-trace-events
+  50
+  (prop/for-all [tool-count (gen/choose 1 6)
+                 think-toks (gen/choose 1 2000)
+                 secret-suffix (gen/not-empty gen/string-alphanumeric)
+                 reply-text (gen/not-empty gen/string-alphanumeric)]
+                (let [secret-key (str "sk-or-v1-secret" secret-suffix "12345678")
+                      invite-code (str "INV-TRKC-" secret-suffix)
+                      tool-frames (mapcat
+                                   (fn [idx]
+                                     [{:event "step_update"
+                                       :step_update {:step_index idx
+                                                     :step_type "tool"
+                                                     :state "ACTIVE"
+                                                     :tool_name "run_command"
+                                                     :tool_info {:name "run_command"
+                                                                 :parameters {:CommandLine (str "echo " secret-key " --invite-code " invite-code)}}}}
+                                      {:event "step_update"
+                                       :step_update {:step_index idx
+                                                     :step_type "tool"
+                                                     :state "DONE"
+                                                     :tool_name "run_command"
+                                                     :duration_seconds 0.25
+                                                     :tool_info {:name "run_command"
+                                                                 :parameters {:CommandLine (str "sha256sum dist/app.cjs # " secret-key " --invite-code " invite-code)}}}}])
+                                   (range 1 (inc tool-count)))
+                      result-ev {:event "result"
+                                 :result {:status "SUCCESS"
+                                          :response reply-text
+                                          :num_turns 2
+                                          :usage {:input_tokens 500
+                                                  :output_tokens 120
+                                                  :thinking_tokens think-toks
+                                                  :cache_read_tokens 300
+                                                  :total_tokens 620}}}
+                      folded (agy/fold-stream-events (conj (vec tool-frames) result-ev))
+                      evs (:trace-events folded)
+                      evs-str (pr-str evs)
+                      sess0 (meta-harness/init-trace-session
+                             {:agent-id "twin-agy"
+                              :capabilities #{{:id :capability/traces :scope :subnet-only :subnet-id "bitecho.org/dev"}}}
+                             {:scenario-id "agy-stream-check" :harness :agy :model "gemini-4-neon-low"})
+                      sess-final (reduce meta-harness/record-trace-event sess0 evs)]
+                  (and (= tool-count (:tool-calls folded))
+                       (= tool-count (count (filter #(= :tool-call (:kind %)) evs)))
+                       (= tool-count (count (filter #(= :tool-result (:kind %)) evs)))
+                       (= 1 (count (filter #(= :thinking (:kind %)) evs)))
+                       (= 1 (count (filter #(= :output (:kind %)) evs)))
+                       (= (count evs) (count (:events sess-final)))
+                       (not (str/includes? evs-str secret-key))
+                       (not (str/includes? evs-str invite-code))
+                       (str/includes? evs-str "sha256sum dist/app.cjs")
+                       (meta-harness/verify-trace-chain? (:events sess-final) (:prev-hash sess-final))))))
+
+(deftest harness-command-spec-agy-uses-stream-json-test
+  (testing "mealy.meta.harness/harness-command-spec uses stream-json and -p= for :agy"
+    (let [spec (meta-harness/harness-command-spec :agy {:prompt "hello" :model "gemini-4-neon-low" :workspace-path "/tmp"})]
+      (is (true? (:ok? spec)))
+      (is (some #{"stream-json"} (:argv spec)))
+      (is (some #{"-p=hello"} (:argv spec))))))
